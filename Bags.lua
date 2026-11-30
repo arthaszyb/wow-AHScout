@@ -1,23 +1,25 @@
--- AHScout: 包里染色
--- 拍卖价 ≤ 卖店价 × 110%（可调）的物品在背包格子上盖一层绿色：挂拍卖行扣完手续费、押金、还得等，
--- 不如直接卖给商人。打开商人时在聊天框报一句有几格、卖店能得多少。
--- 只染色，不自动卖：卖不卖由玩家自己右键。
+-- AHScout: bag tint
+-- Bag items whose auction price <= vendor price x 110% (adjustable) get a green overlay: after the 5% cut,
+-- the deposit and the wait, the auction house is not worth it -- just sell them to a vendor.
+-- When a merchant opens, one chat line says how many slots and roughly how much the vendor pays.
+-- Tint only; never sells anything. Selling is the player's own right-click.
 --
--- 安全写法（避免「插件被暴雪禁用」）：
---   · 不调用暴雪背包界面的函数、不 Hook 它的脚本、不往它的按钮上写字段或建贴图；
---   · 绿色是本插件自己的框（父框 UIParent），只是位置对齐到背包格子上，不接收鼠标；
---   · 对暴雪的格子按钮只做读取（是否显示、位置、所属包和格子号）。
--- 这样玩家右键卖店时，暴雪的代码不会碰到本插件改过的东西。
+-- Written so the game never blames this addon for a blocked action:
+--   * no calls into Blizzard's bag UI functions, no hooks on its scripts, no fields or textures added to its buttons;
+--   * the green overlay is this addon's own frame (parent UIParent), only positioned over the slot, mouse disabled;
+--   * Blizzard's slot buttons are only read (visibility, position, bag and slot number).
+-- So when the player right-clicks to sell, Blizzard's code touches nothing this addon changed.
 local ADDON, ns = ...
+local L = ns.L
 local B = {}
 ns.Bags = B
 B.marked = {}  -- ["bag:slot"] = { itemID, count, sell, ah, src }
 
-local BAGS = { 0, 1, 2, 3, 4, 5 } -- 背包、四个包、材料包（没有的格数为 0）
+local BAGS = { 0, 1, 2, 3, 4, 5 } -- backpack, four bags, reagent bag (missing bags have 0 slots)
 
 function B.AHPrice(itemID) return ns.Sources.LastPrice(itemID) end
 
--- 包里能卖店的物品（给查询用：打开拍卖行时把它们也查一遍）
+-- Item IDs in the bags that can be sold to a vendor (queried along with the candidates)
 function B.SellableItemIDs()
     local ids, seen = {}, {}
     for _, bag in ipairs(BAGS) do
@@ -32,7 +34,7 @@ function B.SellableItemIDs()
     return ids
 end
 
--- 算出哪些格子要染色
+-- Work out which slots to tint
 function B.Compute()
     local marked = {}
     B.unpriced = 0
@@ -61,7 +63,7 @@ function B.Compute()
 end
 
 ---------------------------------------------------------------------------
--- 绿色覆盖层：本插件自己的框
+-- Green overlay: this addon's own frames
 ---------------------------------------------------------------------------
 local pool, used = {}, 0
 
@@ -79,7 +81,7 @@ local function acquire()
     return f
 end
 
--- 找出正在显示的背包格子按钮（只读）：分开的包 ContainerFrame1..13，合并背包 ContainerFrameCombinedBags
+-- Visible bag slot buttons (read only): separate bags ContainerFrame1..13, combined bag ContainerFrameCombinedBags
 local PARENTS = { "ContainerFrameCombinedBags" }
 for i = 1, 13 do PARENTS[#PARENTS + 1] = "ContainerFrame" .. i end
 
@@ -120,7 +122,7 @@ function B.Update()
     B.Paint()
 end
 
--- 打开商人时报一句
+-- One chat line when a merchant opens
 function B.Report()
     local items, total = 0, 0
     for _, m in pairs(B.marked) do
@@ -128,11 +130,11 @@ function B.Report()
         total = total + m.sell * m.count
     end
     if items > 0 then
-        ns.Print(string.format("包里有 %d 格物品拍卖价不高于卖店价的 %d%%（已标绿），全部卖店约得 %s。",
+        ns.Print(string.format(L["%d bag slots have an auction price within %d%% of the vendor price (tinted green); a vendor pays about %s for all of them."],
             items, ns.cfg.bags.ratio * 100 + 0.5, ns.Money(total)))
     end
     if (B.unpriced or 0) > 0 then
-        ns.Print(string.format("另有 %d 格物品还不知道拍卖价，打开拍卖行后插件会查。", B.unpriced))
+        ns.Print(string.format(L["%d more bag slots have no auction price yet; AHScout queries them when the auction house opens."], B.unpriced))
     end
 end
 
@@ -140,6 +142,6 @@ function B.Init()
     ns.On("BAG_UPDATE_DELAYED", B.Update)
     ns.On("MERCHANT_SHOW", function() B.Update(); B.Report() end)
     B.Update()
-    -- 背包开关、翻页、换位置时格子会挪动：每 0.3 秒对一下位置（背包没打开时几乎不花时间）
+    -- slots move when bags open, close or change layout: realign every 0.3 s (nearly free while bags are closed)
     C_Timer.NewTicker(0.3, B.Paint)
 end

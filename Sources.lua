@@ -1,9 +1,11 @@
--- AHScout: 价格来源
---   1. Auctionator（如果装了）：通过它公开给其他插件用的 Auctionator.API.v1 读它扫描到的价格，
---      不读它的存档文件、不改它的数据。
---   2. 自己向拍卖行查询候选物品（Query.lua）。
--- 两边的价格都记进自己的历史，用来算合理价。
+-- AHScout: price sources
+--   1. Auctionator (if installed): read the prices it scanned through Auctionator.API.v1, the API it
+--      offers to other addons. Its saved data is never read or changed.
+--   2. Our own auction house queries (Query.lua).
+-- Prices from both go into our own history, which the fair price is computed from.
+-- Source codes stored in ns.current[id].src: "query", "history", "Auctionator".
 local ADDON, ns = ...
+local L = ns.L
 local Src = {}
 ns.Sources = Src
 
@@ -15,22 +17,40 @@ local function auctionatorAPI()
 end
 Src.AuctionatorAPI = auctionatorAPI
 
--- 记下一件物品现在的价格（同时记进今天的历史）
+-- Display name of a source code
+function Src.Label(src)
+    if src == "query" then return L["Just queried"] end
+    if src == "history" then return L["History"] end
+    return src or ""
+end
+
+-- Store an item's current price (and record it in today's history)
 function Src.SetCurrent(itemID, min, qty, src)
     ns.current[itemID] = { min = min, qty = qty, src = src, t = time() }
     ns.Stats.Record(ns.Realm(), itemID, ns.Today(), min, qty)
 end
 
 function Src.MarkNone(itemID)
-    ns.current[itemID] = { none = true, src = "查询", t = time() }
+    ns.current[itemID] = { none = true, src = "query", t = time() }
 end
 
--- 一件物品现在的拍卖价：本次查到的 > 自己最近 3 天的记录 > Auctionator 最近 3 天的价格。
--- 返回 价格, 来源；不知道返回 nil
+local function auctionatorPrice(v1, itemID)
+    local ok, price = pcall(v1.GetAuctionPriceByItemID, ADDON, itemID)
+    if not (ok and type(price) == "number" and price > 0) then return nil end
+    local age
+    if type(v1.GetAuctionAgeByItemID) == "function" then
+        local ok2, a = pcall(v1.GetAuctionAgeByItemID, ADDON, itemID)
+        if ok2 and type(a) == "number" then age = a end
+    end
+    return price, age
+end
+
+-- An item's auction price now: queried this session > own history of the last 3 days >
+-- Auctionator's price from the last 3 days. Returns price, source code; nil when unknown.
 function Src.LastPrice(itemID)
     local cur = ns.current[itemID]
     if cur and cur.min then return cur.min, cur.src end
-    if cur and cur.none then return nil end -- 刚查过，拍卖行没有在卖
+    if cur and cur.none then return nil end -- just queried: nothing on sale
     local realm, today = ns.Realm(), ns.DayNumber(ns.Today())
     local days = realm.items[itemID]
     if days then
@@ -40,47 +60,35 @@ function Src.LastPrice(itemID)
                 bestDay, bestMin = day, ns.Stats.Decode(s)
             end
         end
-        if bestMin then return bestMin, "记录" end
+        if bestMin then return bestMin, "history" end
     end
     local v1 = ns.cfg.useAuctionator and auctionatorAPI()
     if v1 then
-        local ok, price = pcall(v1.GetAuctionPriceByItemID, ADDON, itemID)
-        if ok and type(price) == "number" and price > 0 then
-            local age = 0
-            if type(v1.GetAuctionAgeByItemID) == "function" then
-                local ok2, a = pcall(v1.GetAuctionAgeByItemID, ADDON, itemID)
-                if ok2 and type(a) == "number" then age = a end
-            end
-            if age <= 3 then return price, "Auctionator" end
-        end
+        local price, age = auctionatorPrice(v1, itemID)
+        if price and (age or 0) <= 3 then return price, "Auctionator" end
     end
     return nil
 end
 
--- 从 Auctionator 拉候选物品的价格。返回 今天有价的件数, 有价的件数
+-- Pull candidate prices from Auctionator. Returns: items priced today, items priced at all
 function Src.PullAuctionator()
     local v1 = ns.cfg.useAuctionator and auctionatorAPI()
     if not v1 then return 0, 0 end
-    local realm, today = ns.Realm(), ns.Today()
+    local realm = ns.Realm()
     local fresh, any = 0, 0
     for _, id in ipairs(ns.Candidates()) do
-        local ok, price = pcall(v1.GetAuctionPriceByItemID, ADDON, id)
-        if ok and type(price) == "number" and price > 0 then
+        local price, age = auctionatorPrice(v1, id)
+        if price then
             any = any + 1
-            local age
-            if type(v1.GetAuctionAgeByItemID) == "function" then
-                local ok2, a = pcall(v1.GetAuctionAgeByItemID, ADDON, id)
-                if ok2 and type(a) == "number" then age = a end
-            end
             if age == 0 then
                 fresh = fresh + 1
                 local cur = ns.current[id]
-                -- 自己刚查过的更准（有数量），不覆盖
-                if not cur or cur.src ~= "查询" then
+                -- our own fresh query is more precise (it has a quantity); keep it
+                if not cur or cur.src ~= "query" then
                     Src.SetCurrent(id, price, nil, "Auctionator")
                 end
             elseif age and age > 0 and age <= ns.cfg.dip.refDays then
-                -- 以前某天的价格：那天没有记录就补上，帮合理价更快攒够天数
+                -- an older price: fill that day if we have nothing, so fair prices are ready sooner
                 local day = tonumber(date("%Y%m%d", time() - age * 86400))
                 local it = realm.items[id]
                 if not (it and it[day]) then ns.Stats.Record(realm, id, day, price, nil) end
@@ -93,7 +101,7 @@ end
 function Src.Init()
     local v1 = ns.cfg.useAuctionator and auctionatorAPI()
     if not v1 or type(v1.RegisterForDBUpdate) ~= "function" then return end
-    -- Auctionator 每次扫描或搜索更新了价格，就重新算一遍（2 秒内的多次更新合并成一次）
+    -- Recompute whenever Auctionator updates its prices (updates within 2 seconds are merged)
     local pending = false
     pcall(v1.RegisterForDBUpdate, ADDON, function()
         if pending then return end
@@ -106,23 +114,23 @@ function Src.Init()
     end)
 end
 
--- /ahs check：告诉玩家现在用得上哪些数据
+-- /ahs check: tell the player which sources work right now
 function Src.Check()
     local v1 = auctionatorAPI()
     if v1 then
         local fresh, any = Src.PullAuctionator()
-        ns.Print(string.format("Auctionator：可用。候选 %d 件里，它有价格的 %d 件，其中今天的 %d 件。",
+        ns.Print(string.format(L["Auctionator: available. Of %d candidate items it has prices for %d, %d of them from today."],
             #ns.Candidates(), any, fresh))
-        if not ns.cfg.useAuctionator then ns.Print("（设置里关掉了「读取 Auctionator 价格」）") end
+        if not ns.cfg.useAuctionator then ns.Print(L["(\"Read Auctionator prices\" is turned off in settings)"]) end
     else
-        ns.Print("Auctionator：没检测到（没装，或它的版本没有 Auctionator.API.v1 接口）。只用自己的查询。")
+        ns.Print(L["Auctionator: not detected (not installed, or its version has no Auctionator.API.v1). Using own queries only."])
     end
     local ok = type(C_AuctionHouse.SearchForItemKeys) == "function" and type(C_AuctionHouse.GetBrowseResults) == "function"
-    ns.Print("拍卖行查询接口：" .. (ok and "可用" or "|cffff4040不可用|r"))
-    ns.Print("查询速度：" .. ns.Query.StatsText())
+    ns.Print(L["Auction house queries: "] .. (ok and L["available"] or ("|cffff4040" .. L["unavailable"] .. "|r")))
+    ns.Print(L["Query speed: "] .. ns.Query.StatsText())
     if v1 then
-        ns.Print("最快的办法：在 Auctionator 里点一次全量扫描，本插件直接读它的价格，基本不用自己逐批查。")
+        ns.Print(L["Fastest: run one full scan in Auctionator; AHScout reads its prices and barely needs its own queries."])
     end
-    ns.Print(string.format("价格历史：%d 天。合理价要 %d 天，不够时用图鉴的起步价（%s）。",
-        ns.DataDays(), ns.cfg.dip.minDays, ns.SEED.source))
+    ns.Print(string.format(L["Price history: %d days. Fair prices need %d days; until then the starter prices from %s are used."],
+        ns.DataDays(), ns.cfg.dip.minDays, L[ns.SEED.source]))
 end

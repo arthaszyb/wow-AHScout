@@ -1,10 +1,13 @@
--- AHScout: 候选物品清单（自动生成，勿手改）
--- 来源：无限图鉴 wuxianwow.com，PvP·联盟拍卖行，北京时间 2026-11-26 21:33 采集。
--- 选法：当天低于商店收购价的前 180 种、远低于市价的、指导价反常偏低的，加上挂单最多的商品与消耗品各前 100~200 种，再加制皮常用材料。
--- 数值：那天的下四分位价（铜），只在自己的价格历史不足 3 天时，给 PvP·联盟拍卖行当「合理价」的起步参考；0 表示没有。
+-- AHScout: candidate item list (generated; do not edit by hand)
+-- Source: wuxianwow.com, PvP Alliance auction house, snapshot of 2026-11-26 21:33 (UTC+8).
+-- Picked: the top 180 items listed below vendor price that day, items listed far below market, items whose
+-- guide price was unusually low, the 100-200 most-listed trade goods and consumables, and common
+-- Leatherworking materials.
+-- items[id]: that day's lower-quartile price in copper. Used only as a starter fair price for the
+-- PvP Alliance auction house while own history is shorter than 3 days; 0 = none.
 local ADDON, ns = ...
 ns.SEED = {
-    source = "无限图鉴 PvP·联盟 2026-11-26",
+    source = "wuxianwow.com (PvP Alliance, 2026-11-26)",
     day = 20261126,
     faction = "Alliance",
     items = {
@@ -87,8 +90,8 @@ ns.SEED = {
 [279277]=0, [279957]=0, [281015]=1050, [281016]=1000, [281017]=988, [281018]=1000, [282655]=0, [282712]=0,
 [283389]=0,
     },
-    -- 图鉴按游戏规则算出「商人确实收购、而且有人挂得比收购价低」的物品（同一份快照）。
-    -- 只有在这里、或自己记录的常见价不低于收购价的物品，才列进「低于商店价」。
+    -- Items wuxianwow.com confirmed, by the game's rules, that vendors buy and that were listed below vendor price
+    -- (same snapshot). Only these, or items whose own fair price is not below vendor price, go under "Below vendor".
     vendorOK = {
 [728]=true, [756]=true, [789]=true, [804]=true, [827]=true, [828]=true, [857]=true, [863]=true, [864]=true, [865]=true,
 [866]=true, [1207]=true, [1296]=true, [1457]=true, [1465]=true, [1613]=true, [1640]=true, [1958]=true, [2015]=true, [2072]=true,

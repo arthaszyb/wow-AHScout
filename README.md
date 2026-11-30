@@ -1,86 +1,133 @@
-# AHScout 拍卖行侦察（《魔兽世界：无限》）0.5.0
+# AHScout
 
-找出两类挂单，只提示，不自动购买：
+An auction house scout for **World of Warcraft: Infinite** (China client 1.60.1).
 
-| 页签 | 规则 | 默认阈值 |
+AHScout flags two kinds of auction listings and highlights bag items that are better sold to a vendor.
+It only alerts. It never buys, sells, posts or cancels anything.
+
+| Tab | Rule | Default |
 |---|---|---|
-| 低于商店价 | 最低一口价 < 商店收购价，买下直接卖给商人 | 每个至少赚 50 铜 |
-| 低于合理价 | 最低一口价 ≤ 合理价 × 65%，按合理价挂回去、扣 5% 手续费后每个至少赚 10 银 | 装备默认不判断 |
+| Below vendor | Lowest buyout < vendor sell price: buy and sell to a vendor | at least 50c profit each |
+| Below fair price | Lowest buyout ≤ 65% of the fair price, and relisting at the fair price minus the 5% cut earns at least 10s each | gear excluded |
+| Bag tint | Bag items whose auction price ≤ 110% of the vendor price get a green overlay | adjustable 100%–200% |
 
-## 价格从哪来
+The addon follows the game language: Simplified Chinese on zhCN/zhTW clients, English everywhere else.
 
-不再扫描整个拍卖行。价格按下面的顺序取：
+## Installation
 
-1. **Auctionator（装了的话）**：通过它公开给其他插件用的 `Auctionator.API.v1` 读它已有的价格。它今天扫到过的物品直接用；以前几天的价格补进历史。它每次更新价格，本插件自动重算。
-2. **自己查询**：只查包里能卖店的物品和 `Data.lua` 里从无限图鉴挑出的 617 件候选物品（图鉴 PvP·联盟拍卖行 11-26 当天低于商店收购价的前 180 种、远低于市价的、指导价反常偏低的、挂单最多的商品与消耗品，再加制皮常用材料）。每批 50 件，用 `C_AuctionHouse.SearchForItemKeys` 查最低价和在售数量。
+1. Download the latest release, or clone this repository.
+2. Put the folder in `Interface\AddOns\` and name it **`AHScout`** (the folder name must match `AHScout.toc`).
+3. Optional: install Auctionator. AHScout reads its prices and needs far fewer queries of its own.
 
-### 查询为什么快了（0.5.0）
+The `Interface` number in the TOC (16001) is derived from the client version. If the game lists the addon
+as out of date, tick "Load out of date AddOns", or run `/run print(select(4, GetBuildInfo()))` and put that
+number in the first line of `AHScout.toc`.
 
-- **修掉一个卡住的问题**：服务器节流时，旧版只等「可以发了」的通知，通知早就发过或没发时会一直卡住，直到你在拍卖行做别的操作。现在每 0.25 秒看一次。
-- **边查边出结果**：每批查完立刻更新结果窗口和包里标绿，有新结果就响一声，不用等全部查完。
-- **先查要紧的**：包里的物品 → 图鉴确认能卖店、或上次价格不到卖店价 1.5 倍的 → 其余；同一档里先查最久没查的。
-- **自动查询有上限**：打开拍卖行时最多查 150 件（设置里可调），其余下次打开再查，几次之后全部轮到。
-- **查过的不重复查**：要紧的 30 分钟内、其余 6 小时内不再查；Auctionator 今天有价的自动查询直接用。点「立即查询」会把 5 分钟前查过的都重查。
-- **不再死等**：一批 8 秒没回应就先跳过，最后再重试一次。
-- **看得见慢在哪**：`/ahs check` 显示每批平均几秒、几批没回应、等服务器允许一共等了多久。
-- **最快的办法**：在 Auctionator 里点一次全量扫描，本插件直接读它的价格，基本不用自己逐批查。
+## Usage
 
-## 合理价
+Open the auction house. AHScout first shows results from Auctionator's prices, then queries what is
+missing. Results appear after every batch; a sound plays and the window opens when something new turns up.
 
-- **自己的历史**：最近 14 天（不含今天）每天的最低价，取中位数。至少 3 天才用。
-- **起步价**：自己不足 3 天时，用图鉴 PvP·联盟 11-26 那天的下四分位价（只有 300 件常见商品有）。只给联盟角色，11-26 之后 14 天过期，可在设置里关掉。
+- **Left-click** a row: prints the item link (Shift-click it into the search box).
+- **Right-click** a row: on "Below vendor", marks the item as "vendor won't buy"; on "Below fair price", hides it.
+- **Hover** a row: price source, how the fair price was computed, profit each.
+- **Settings** tab: every threshold has `[-]` `[+]` buttons (Shift-click for steps of 10).
 
-## 用法
+When a merchant opens, one chat line tells how many bag slots are tinted and roughly what a vendor pays.
 
-打开拍卖行：先用 Auctionator 已有的价格出结果，3 秒后自动查询缺的物品。有新结果时弹出窗口并响一声。
+Commands: `/ahs` toggles the window, `/ahs scan` queries now, `/ahs check` shows which price sources
+work and how fast queries are, `/ahs reset` clears the price history for this realm and faction.
 
-- 左键一行：在拍卖行里搜这件物品（看最低价那一档有几个，自己决定买不买）
-- 右键一行：以后不再显示
-- 鼠标悬停：价格来源、合理价怎么来的、每个赚多少
-- 设置页：调阈值和开关；「检查数据来源」告诉你 Auctionator 能不能读到、有几件今天的价格
+## Where prices come from
 
-命令：`/ahs` 打开窗口，`/ahs scan` 立即查询，`/ahs check` 检查数据来源，`/ahs reset` 清空价格历史。
+1. **Auctionator** (if installed), through `Auctionator.API.v1`, the API it offers to other addons.
+   Today's prices are used directly; older ones fill the price history. AHScout recalculates whenever
+   Auctionator updates. Its saved data is never read or changed.
+2. **Own queries** of sellable bag items plus 617 candidate items bundled in `Data.lua`, picked from a
+   [wuxianwow.com](https://wuxianwow.com) snapshot of the PvP Alliance auction house (2026-11-26): items listed
+   below vendor price that day, items listed far below market, items with an unusually low guide price,
+   the most-listed trade goods and consumables, and common Leatherworking materials.
 
-## 包里染色
+Queries never scan the whole auction house. They use `C_AuctionHouse.SearchForItemKeys` in batches of
+50 and are kept short:
 
-背包里拍卖价 ≤ 卖店价 × 110% 的物品，格子上盖一层绿色。打开商人时聊天框报一句：几格标绿、全部卖店约得多少，另有几格还不知道拍卖价。只染色，不自动卖。
+- most important first: bag items, then items near vendor price or confirmed vendor-sellable, then the rest;
+- an automatic query stops after 150 items (adjustable); the rest come up the next time;
+- recently queried items are skipped (important ones for 30 minutes, others for 6 hours);
+- while the server throttles, readiness is polled every 0.25 s; a batch without an answer for 8 s is skipped
+  and retried once at the end.
 
-- 打开拍卖行时，包里能卖店（有卖店价值、没绑定）的物品会和候选物品一起查价格，包里的先查。
-- 拍卖价按这个顺序取：本次登录查到的 → 自己最近 3 天的记录 → Auctionator 最近 3 天的价格。都没有的不染。
-- 物品信息里标着「没有卖店价值」的、你标记过「商人不收」的，不染。
-- 支持暴雪自带的背包（分开的包和合并背包）。用了其他背包插件时染不上色，但打开商人时的提示照样有。
+The fastest way to get prices is one full scan in Auctionator; AHScout then barely queries anything itself.
 
-## 不碰暴雪界面（0.4.1）
+## Fair price
 
-0.4.0 在暴雪背包和拍卖行界面上动了手脚（调用背包界面的函数、在格子按钮上建贴图、Hook 背包的显示脚本、改拍卖行搜索框、把窗口加进 Esc 关闭列表），会「污染」这些界面。之后你右键卖店或在拍卖行购买时，游戏会把受保护操作被拦下算到本插件头上，弹窗让你禁用。0.4.1 全部去掉：
+- **Own history**: the median of the daily lowest prices over the last 14 days (today excluded), once
+  there are at least 3 days.
+- **Starter price**: until then, the lower-quartile price from the bundled snapshot (about 300 common items).
+  Used only on Alliance characters, expires 14 days after the snapshot, and can be turned off.
 
-- 绿色是本插件自己的框，只是位置对齐到背包格子，不接收鼠标；对暴雪的格子按钮只读不写。
-- 结果窗口左键不再操作拍卖行搜索框，改为在聊天框给出物品链接（Shift+点链接放进搜索框）。
-- 拍卖行上方的按钮属于本插件，只是位置贴着拍卖行。
-- 结果窗口不再加进 Esc 关闭列表，用右上角的关闭按钮或 `/ahs`。
-- 万一游戏还是拦下了操作，聊天框会提示是哪个函数，并记进存档，方便查原因。
+## Vendor prices that vendors don't honor
 
-## 合规设计
+The vendor price in the client data is not always honored by the server (Blinding Powder, for example,
+shows 1s 25c but vendors refuse it). An item is listed under "Below vendor" only if wuxianwow.com confirmed
+that vendors buy it, or its own fair price is not below the vendor price. Items you mark as "vendor won't
+buy" are never listed. Bag tint skips items the game flags as having no vendor value.
 
-- 免费，源代码全部公开、没有混淆；没有广告，不索取捐赠。
-- 不自动购买、出售、上架或取消，所有交易由你自己点。
-- 不读取、不保存卖家名字或任何玩家信息；存档里只有物品编号、日期和价格数字；不上传、不联网。
-- 读 Auctionator 只用它公开的接口，不碰它的存档。
-- 只查几百件候选物品，每批等服务器节流许可再发，不扫整个拍卖行。
+## Safety and policy
 
-## 用到的游戏接口
+- Free and fully open source (MIT). No ads, no donation requests.
+- No automation: every purchase or sale is the player's own click.
+- No player data: seller names are never read or stored; the history holds item IDs, dates and prices only.
+  Nothing is uploaded; the addon has no network access.
+- Blizzard's UI is never modified. The bag tint is the addon's own frame positioned over the slot;
+  Blizzard's bag and auction house frames are only read. Changing Blizzard UI from addon code taints it,
+  and the game then blocks later purchases or vendor sales and blames the addon.
+- If the game ever does block an action, AHScout prints which function it was and keeps the last 20 in
+  its saved data.
 
-均在无限 1.60.1 客户端接口文档中（无限图鉴 wuxianwow.com/api 收录的 1.60.1.71037 文档）：
+## Game API used
 
-- 拍卖行：`C_AuctionHouse.SearchForItemKeys`、`MakeItemKey`、`GetBrowseResults`（`BrowseResultInfo`：itemKey、totalQuantity、minPrice）、`HasFullBrowseResults`、`RequestMoreBrowseResults`、`IsThrottledMessageSystemReady`；事件 `AUCTION_HOUSE_SHOW`、`AUCTION_HOUSE_CLOSED`、`AUCTION_HOUSE_BROWSE_RESULTS_UPDATED`、`AUCTION_HOUSE_BROWSE_RESULTS_ADDED`、`AUCTION_HOUSE_BROWSE_FAILURE`、`AUCTION_HOUSE_THROTTLED_SYSTEM_READY`
-- 物品：`C_Item.GetItemInfo`（第 11 个返回值是商店收购价）、`GetItemInfoInstant`、`GetItemNameByID`、`RequestLoadItemDataByID`
-- 其他：`C_Timer.After`、`C_Timer.NewTimer`、`C_Sound.PlaySound`、`GetRealmName`、`UnitFactionGroup`、`GetTime`、`IsShiftKeyDown`、`date`、`time`、`wipe`、`tinsert`；事件 `ADDON_LOADED`、`PLAYER_LOGIN`、`SAVED_VARIABLES_TOO_LARGE`
+All of these are in the 1.60.1 client's API documentation (as indexed at wuxianwow.com/api, build 1.60.1.71037):
 
-文档里查不到、都包在保护里取不到就退回的：暴雪窗口模板（只用来建本插件自己的窗口和按钮）、`Enum.AuctionHouseSortOrder`（取不到用文档里的值 0）、Auctionator 的接口、背包格子按钮的 `GetBagID`（只读）。
+- Auction house: `C_AuctionHouse.SearchForItemKeys`, `MakeItemKey`, `GetBrowseResults`, `HasFullBrowseResults`,
+  `RequestMoreBrowseResults`, `IsThrottledMessageSystemReady`; events `AUCTION_HOUSE_SHOW`, `AUCTION_HOUSE_CLOSED`,
+  `AUCTION_HOUSE_BROWSE_RESULTS_UPDATED`, `AUCTION_HOUSE_BROWSE_RESULTS_ADDED`, `AUCTION_HOUSE_BROWSE_FAILURE`,
+  `AUCTION_HOUSE_THROTTLED_SYSTEM_READY`
+- Items and bags: `C_Item.GetItemInfo`, `GetItemInfoInstant`, `GetItemNameByID`, `RequestLoadItemDataByID`,
+  `C_Container.GetContainerNumSlots`, `GetContainerItemInfo`; events `BAG_UPDATE_DELAYED`, `MERCHANT_SHOW`
+- Other: `C_Timer.After`, `NewTimer`, `NewTicker`, `C_Sound.PlaySound`, `GetLocale`, `GetRealmName`,
+  `UnitFactionGroup`, `GetTime`, `IsShiftKeyDown`, `date`, `time`, `wipe`; events `ADDON_LOADED`, `PLAYER_LOGIN`,
+  `SAVED_VARIABLES_TOO_LARGE`, `ADDON_ACTION_BLOCKED`, `ADDON_ACTION_FORBIDDEN`
 
-## 还不确定的地方
+Not in the documentation, and wrapped so a failure falls back safely: Blizzard frame templates (used only for
+AHScout's own window and buttons), `Enum.AuctionHouseSortOrder` (falls back to the documented value 0),
+Auctionator's API, and the read-only `GetBagID` of bag slot buttons.
 
-- **没有在游戏里跑过。** 离线测试 `lua5.1 tests/test_logic.lua` 用模拟的游戏接口和 Auctionator 跑了 60 项，全部通过。
-- **Auctionator 的接口写法没能核对原文**（这个环境打不开它的源代码）。用的是 `GetAuctionPriceByItemID(调用者, 物品ID)`、`GetAuctionAgeByItemID`、`RegisterForDBUpdate`，全部包在保护里、检查返回值类型。在游戏里点设置页的「检查数据来源」或输入 `/ahs check`，能看到读没读到。
-- **查询会占用拍卖行的浏览结果**：插件查询那几秒，拍卖行浏览列表里显示的是它查的物品。正在自己搜东西时，可以在设置里关掉「打开拍卖行时自动查询」，需要时再点「立即查询」。
-- **TOC 版本号 16001 是推算值**，提示过期就勾选「加载过期插件」。
+## Localization
+
+`Locales.lua` holds the Chinese strings; English text is the key itself, so a missing translation falls
+back to English. The test suite checks that every string in the code has a translation with the same
+placeholders. Translations into other languages are welcome.
+
+## Tests
+
+```bash
+lua5.1 tests/test_logic.lua
+```
+
+67 checks against a simulated game API and Auctionator: queries, both opportunity kinds, starter prices,
+Auctionator reads, throttling, retries, hiding, bag tint, blocked-action logging and localization.
+The tests do not replace in-game testing.
+
+## Known limits
+
+- Auctionator's API calls follow its public v1 API but could not be checked against its source here;
+  `/ahs check` shows whether prices come through.
+- While AHScout queries, the auction house browse list shows the queried items. Turn off "Query prices when
+  the auction house opens" if that gets in the way, and use "Query now" instead.
+- Bag tint supports Blizzard's own bags (separate and combined). With other bag addons the merchant chat
+  summary still works.
+
+## License
+
+[MIT](LICENSE) © arthaszyb

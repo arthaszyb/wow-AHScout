@@ -1,6 +1,7 @@
--- AHScout: 价格历史与合理价
--- 每件物品每天记一条「最低一口价单价,在售数量」（数量不知道时记 -1）
+-- AHScout: price history and fair price
+-- One entry per item per day: "lowest buyout per unit,quantity on sale" (quantity -1 when unknown)
 local ADDON, ns = ...
+local L = ns.L
 local S = {}
 ns.Stats = S
 
@@ -14,7 +15,7 @@ function S.Decode(s)
     return tonumber(min), tonumber(qty)
 end
 
--- 记今天的价格：同一天多次取到价格，保留最近一次
+-- Record today's price; several readings on one day keep the latest
 function S.Record(realm, itemID, day, min, qty)
     local it = realm.items[itemID]
     if not it then it = {}; realm.items[itemID] = it end
@@ -46,10 +47,11 @@ function S.Median(t)
     return (c[n / 2] + c[n / 2 + 1]) / 2
 end
 
--- 合理价：最近 refDays 天（不含今天）每天的最低价，再取中位数。
--- 某一天有人乱挂低价或高价，都拉不动中位数。
--- 自己的历史不足 minDays 天时，用图鉴的起步价（只给 PvP·联盟，过期不用）。
--- 返回 合理价, 说明（"自己 N 天" / "图鉴 11-26"）
+-- Fair price: median of the daily lows over the last refDays days (today excluded).
+-- One odd day of very cheap or very expensive listings cannot move a median.
+-- Until own history has minDays days, fall back to the bundled starter price
+-- (only for the faction it was collected on, and only while it is recent).
+-- Returns: price, note (shown to the player), isOwn
 function S.Reference(realm, itemID, today, cfg)
     local days = realm.items[itemID]
     local mins = {}
@@ -63,13 +65,14 @@ function S.Reference(realm, itemID, today, cfg)
         end
     end
     if #mins >= cfg.dip.minDays then
-        return S.Median(mins), "自己 " .. #mins .. " 天"
+        return S.Median(mins), string.format(L["own data, %d days"], #mins), true
     end
     local seed = ns.SEED
     if cfg.useSeed and seed.items[itemID] and seed.items[itemID] > 0
         and UnitFactionGroup("player") == seed.faction
         and ns.DayNumber(today) - ns.DayNumber(seed.day) <= cfg.dip.refDays then
-        return seed.items[itemID], string.format("图鉴 %d-%d", math.floor(seed.day / 100) % 100, seed.day % 100)
+        local md = string.format("%02d-%02d", math.floor(seed.day / 100) % 100, seed.day % 100)
+        return seed.items[itemID], string.format(L["wuxianwow.com %s"], md), false
     end
     return nil
 end

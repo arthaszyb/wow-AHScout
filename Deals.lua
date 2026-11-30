@@ -1,8 +1,9 @@
--- AHScout: 两类机会（只提示，不购买）
---   vendor 最低价低于商店收购价：买下直接卖店，无风险
---   dip    最低价明显低于合理价：买下按合理价挂回去（扣 5% 手续费）
--- 价格是每件物品「最低一口价那一档」，那一档有几个要点进拍卖行看。
+-- AHScout: the two kinds of opportunity (alerts only, never buys)
+--   vendor  lowest buyout below vendor sell price: buy and sell to a vendor, no risk
+--   dip     lowest buyout well below the fair price: buy and relist at fair price (minus the 5% cut)
+-- Prices are each item's cheapest buyout tier; how many sit at that tier is visible in the auction house.
 local ADDON, ns = ...
+local L = ns.L
 local D = {}
 ns.Deals = D
 D.results = { vendor = {}, dip = {} }
@@ -10,16 +11,17 @@ D.results = { vendor = {}, dip = {} }
 local AH_CUT = 0.05
 local function byProfit(a, b) return a.profit > b.profit end
 
--- 客户端写的商店收购价不一定作数：有的物品服务器的商人实际不收（例如致盲粉，客户端写 1银25铜）。
--- 只有两种情况才相信它：
---   1. 图鉴按游戏规则确认商人收购、并且有人挂得比收购价低的物品（Data.lua 的 vendorOK）；
---   2. 自己记录的常见价（合理价）不低于收购价——如果大家平时都挂得比收购价低，说明卖店卖不掉。
--- 玩家标记过「商人不收」的一律不信。
+-- The vendor price in the client data is not always honored: vendors refuse some items
+-- (e.g. Blinding Powder, listed at 1s 25c in the client). It is trusted only when:
+--   1. wuxianwow.com confirmed, by the game's rules, that vendors buy it (vendorOK in Data.lua); or
+--   2. our own fair price is not below the vendor price -- if everyone normally lists it below the
+--      vendor price, vendors clearly don't take it.
+-- Items the player marked "vendor won't buy" are never trusted.
 function D.VendorTrusted(id, sell, realm, today)
     if ns.cfg.noVendor[id] then return false end
     if ns.SEED.vendorOK and ns.SEED.vendorOK[id] then return true end
-    local ref, note = ns.Stats.Reference(realm, id, today, ns.cfg)
-    return ref ~= nil and note:find("^自己") ~= nil and ref >= sell
+    local ref, _, isOwn = ns.Stats.Reference(realm, id, today, ns.cfg)
+    return ref ~= nil and isOwn and ref >= sell
 end
 
 function D.Compute()
@@ -30,7 +32,7 @@ function D.Compute()
             local sell = ns.GetSellPrice(id)
             if sell and sell - cur.min >= cfg.vendor.minProfit and D.VendorTrusted(id, sell, realm, today) then
                 vendor[#vendor + 1] = { itemID = id, unit = cur.min, ref = sell, profit = sell - cur.min,
-                                        qty = cur.qty, src = cur.src, refNote = "商店收购价" }
+                                        qty = cur.qty, src = cur.src }
             end
             if cfg.dip.includeGear or not ns.IsGear(id) then
                 local ref, note = ns.Stats.Reference(realm, id, today, cfg)
@@ -49,16 +51,16 @@ function D.Compute()
     D.results.vendor, D.results.dip = vendor, dip
 end
 
--- quiet = true：只更新窗口，不弹窗不响（打开拍卖行时、Auctionator 更新时）
+-- quiet = true: update the window only, no chat summary (on auction house open, Auctionator updates, each batch)
 function D.Run(quiet)
     local before = #D.results.vendor + #D.results.dip
     D.Compute()
     local r = D.results
     local n = #r.vendor + #r.dip
     if not quiet then
-        ns.Print(string.format("低于商店价 %d 件，低于合理价 %d 件。", #r.vendor, #r.dip))
+        ns.Print(string.format(L["Below vendor price: %d. Below fair price: %d."], #r.vendor, #r.dip))
     end
-    if n > before then -- 有新结果才响、才弹窗（查询中途每批都会调用）
+    if n > before then -- alert and open the window only when something new turned up
         ns.PlayAlert()
         if ns.cfg.autoOpen then ns.UI.Show() end
     end

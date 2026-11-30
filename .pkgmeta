@@ -1,0 +1,6 @@
+package-as: AHScout
+
+ignore:
+  - tests
+  - CURSEFORGE.md
+  - .github

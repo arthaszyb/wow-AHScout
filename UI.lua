@@ -1,25 +1,28 @@
--- AHScout: 窗口
---   结果页：左键在拍卖行里搜这件物品，右键忽略它；鼠标悬停看详情
---   设置页：所有阈值点 [-] [+] 调，不用记命令
--- 只用基础的框体接口；暴雪模板和拍卖行界面的内部字段都包在 pcall 里，取不到就退回朴素的样式。
+-- AHScout: window
+--   result tabs: left-click prints the item link (Shift-click it into the search box), right-click hides
+--   the item; hover for details
+--   settings tab: every threshold has [-] [+] buttons, no commands to remember
+-- Uses basic frame APIs only. Blizzard templates are wrapped in pcall with a plain fallback.
 local ADDON, ns = ...
+local L = ns.L
 local UI = {}
 ns.UI = UI
 
 local ROWS, ROW_H, WIDTH, HEIGHT = 15, 20, 700, 500
 local TABS = {
-    { key = "vendor",   label = "低于商店价" },
-    { key = "dip",      label = "低于合理价" },
-    { key = "settings", label = "设置" },
+    { key = "vendor",   label = L["Below vendor"] },
+    { key = "dip",      label = L["Below fair price"] },
+    { key = "settings", label = L["Settings"] },
 }
 local COLS = {
-    { "物品", 200 }, { "最低价", 90 }, { "参考价", 90 }, { "每个赚", 90 }, { "在售", 60 }, { "价格来源", 120 },
+    { L["Item"], 200 }, { L["Lowest"], 90 }, { L["Reference"], 90 }, { L["Profit each"], 90 },
+    { L["On sale"], 60 }, { L["Source"], 120 },
 }
 local frame, rows, statusText, dataText, current, offset = nil, {}, nil, nil, "vendor", 0
 local settingRows = {}
 
 ---------------------------------------------------------------------------
--- 小部件
+-- Widgets
 ---------------------------------------------------------------------------
 local function Text(parent, size, r, g, b)
     local fs = parent:CreateFontString(nil, "OVERLAY")
@@ -44,20 +47,20 @@ local function Button(parent, label, w, h)
 end
 
 ---------------------------------------------------------------------------
--- 拍卖行联动
+-- Auction house
 ---------------------------------------------------------------------------
 local function itemLink(itemID)
     return select(2, C_Item.GetItemInfo(itemID)) or ns.ItemName(itemID)
 end
 
--- 不去操作暴雪拍卖行界面的搜索框：从插件代码改暴雪界面会「污染」它，
--- 之后在拍卖行购买或右键卖店时，游戏会把受保护操作被拦下记到本插件头上并弹窗禁用。
--- 这里只在聊天框给出物品链接，按住 Shift 点链接即可放进搜索框。
+-- Never touch Blizzard's auction house search box: changing Blizzard UI from addon code taints it, and
+-- later purchases or vendor sales get blocked with this addon blamed. Print the link instead;
+-- Shift-click it to put it in the search box.
 local function searchInAH(itemID)
-    ns.Print("在拍卖行搜索（Shift+点链接放进搜索框）：", itemLink(itemID))
+    ns.Print(L["Search the auction house (Shift-click the link into the search box):"], itemLink(itemID))
 end
 
--- 拍卖行上方放一个按钮：按钮属于本插件（父框是 UIParent），只是位置贴着拍卖行，不往暴雪界面里加东西
+-- A button above the auction house. It belongs to this addon (parent UIParent) and is only positioned there.
 function UI.OnAuctionHouseShow()
     local ah = _G.AuctionHouseFrame
     if not ah then return end
@@ -76,7 +79,7 @@ function UI.OnAuctionHouseClosed()
 end
 
 ---------------------------------------------------------------------------
--- 结果页
+-- Result tabs
 ---------------------------------------------------------------------------
 local function showTooltip(row)
     local x = row.data
@@ -84,18 +87,18 @@ local function showTooltip(row)
     GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
     GameTooltip:SetHyperlink("item:" .. x.itemID)
     GameTooltip:AddLine(" ")
-    GameTooltip:AddLine("最低一口价：" .. ns.Money(x.unit) .. "（来自 " .. x.src .. "）", 1, 1, 1)
+    GameTooltip:AddLine(string.format(L["Lowest buyout: %s (from %s)"], ns.Money(x.unit), ns.Sources.Label(x.src)), 1, 1, 1)
     if current == "vendor" then
-        GameTooltip:AddLine("商店收购价：" .. ns.Money(x.ref) .. "，买下卖店每个赚 " .. ns.Money(x.profit), 1, 1, 1)
-        GameTooltip:AddLine("先买 1 个卖给商人试一下，确认收了再多买", 1, 0.5, 0, true)
+        GameTooltip:AddLine(string.format(L["Vendor price: %s; buy and sell to a vendor for %s each"], ns.Money(x.ref), ns.Money(x.profit)), 1, 1, 1)
+        GameTooltip:AddLine(L["Buy one and sell it to a vendor first; buy more only once the vendor takes it."], 1, 0.5, 0, true)
     else
-        GameTooltip:AddLine(string.format("合理价：%s（%s）", ns.Money(x.ref), x.refNote), 1, 1, 1)
-        GameTooltip:AddLine("按合理价挂回去、扣 5% 手续费后每个约赚 " .. ns.Money(x.profit), 1, 1, 1)
-        GameTooltip:AddLine("要等有人买，不是马上到手", 0.8, 0.8, 0.8)
+        GameTooltip:AddLine(string.format(L["Fair price: %s (%s)"], ns.Money(x.ref), x.refNote), 1, 1, 1)
+        GameTooltip:AddLine(string.format(L["Relisted at fair price, after the 5%% cut: about %s each"], ns.Money(x.profit)), 1, 1, 1)
+        GameTooltip:AddLine(L["You have to wait for a buyer; not instant money."], 0.8, 0.8, 0.8)
     end
-    GameTooltip:AddLine("最低价那一档有几个，点进拍卖行看", 0.8, 0.8, 0.8)
-    GameTooltip:AddLine(current == "vendor" and "左键：在拍卖行搜索    右键：标记「商人不收」"
-        or "左键：在拍卖行搜索    右键：以后不再显示", 0.5, 0.8, 1)
+    GameTooltip:AddLine(L["How many sit at the lowest price: check in the auction house."], 0.8, 0.8, 0.8)
+    GameTooltip:AddLine(current == "vendor" and L["Left-click: search link    Right-click: mark \"vendor won't buy\""]
+        or L["Left-click: search link    Right-click: hide this item"], 0.5, 0.8, 1)
     GameTooltip:Show()
 end
 
@@ -137,12 +140,12 @@ local function buildList()
             if not self.data then return end
             if button == "RightButton" and current == "vendor" then
                 ns.cfg.noVendor[self.data.itemID] = true
-                ns.Print("已记下：商人不收", itemLink(self.data.itemID), "，以后不再列进「低于商店价」")
+                ns.Print(string.format(L["Noted: vendors won't buy %s. It won't be listed under \"Below vendor\" again."], itemLink(self.data.itemID)))
                 GameTooltip:Hide()
                 ns.Deals.Recalc()
             elseif button == "RightButton" then
                 ns.cfg.ignore[self.data.itemID] = true
-                ns.Print("以后不再显示", itemLink(self.data.itemID), "（设置页可以清空忽略列表）")
+                ns.Print(string.format(L["Hidden: %s (clear the hidden list in Settings)."], itemLink(self.data.itemID)))
                 GameTooltip:Hide()
                 ns.Deals.Recalc()
             else
@@ -172,7 +175,7 @@ local function refreshList()
             c[3]:SetText(ns.Money(x.ref))
             c[4]:SetText("|cff40ff40" .. ns.Money(x.profit) .. "|r")
             c[5]:SetText(x.qty and tostring(x.qty) or "?")
-            c[6]:SetText(x.src == "查询" and "刚查询" or x.src)
+            c[6]:SetText(ns.Sources.Label(x.src))
             row:Show()
         else
             row:Hide()
@@ -181,50 +184,50 @@ local function refreshList()
     local emptyText = ""
     if #list == 0 then
         if not next(ns.current) then
-            emptyText = string.format("还没有价格。打开拍卖行会自动查询图鉴挑出的 %d 件物品，\n或点下面的「立即查询」。", #ns.Candidates())
+            emptyText = string.format(L["No prices yet. Opening the auction house queries %d candidate items automatically,\nor click \"Query now\" below."], #ns.Candidates())
         else
-            emptyText = "现在没有符合条件的物品。"
+            emptyText = L["Nothing matches right now."]
             if current == "dip" and ns.DataDays() < ns.cfg.dip.minDays then
-                emptyText = emptyText .. string.format("\n自己的价格历史 %d 天，满 %d 天前合理价用图鉴的起步价（只有部分物品有）。",
+                emptyText = emptyText .. "\n" .. string.format(L["Own price history: %d days. Until it reaches %d days, fair prices come from the bundled starter prices (some items only)."],
                     ns.DataDays(), ns.cfg.dip.minDays)
             end
         end
     end
     frame.empty:SetText(emptyText)
-    frame.pageText:SetText(#list > ROWS and string.format("%d–%d / %d（滚轮翻页）", offset + 1,
+    frame.pageText:SetText(#list > ROWS and string.format(L["%d-%d of %d (scroll for more)"], offset + 1,
         math.min(offset + ROWS, #list), #list) or "")
 end
 
 ---------------------------------------------------------------------------
--- 设置页
+-- Settings tab
 ---------------------------------------------------------------------------
+local function pct(v) return string.format("%d%%", v * 100 + 0.5) end
+
 local SETTINGS = {
-    { label = "低于商店价：每个至少赚", get = function(c) return c.vendor.minProfit end,
+    { label = L["Below vendor: minimum profit each"], get = function(c) return c.vendor.minProfit end,
       set = function(c, v) c.vendor.minProfit = v end, step = 10, min = 0, max = 1000000, fmt = ns.Money },
-    { label = "低于合理价：单价不高于合理价的", get = function(c) return c.dip.maxRatio end,
-      set = function(c, v) c.dip.maxRatio = v end, step = 0.05, min = 0.3, max = 0.9,
-      fmt = function(v) return string.format("%d%%", v * 100 + 0.5) end },
-    { label = "低于合理价：每个至少赚", get = function(c) return c.dip.minProfit end,
+    { label = L["Below fair price: lowest price at most this share of fair price"], get = function(c) return c.dip.maxRatio end,
+      set = function(c, v) c.dip.maxRatio = v end, step = 0.05, min = 0.3, max = 0.9, fmt = pct },
+    { label = L["Below fair price: minimum profit each"], get = function(c) return c.dip.minProfit end,
       set = function(c, v) c.dip.minProfit = v end, step = 100, min = 0, max = 10000000, fmt = ns.Money },
-    { label = "低于合理价：也判断装备（随机属性会混在一起）", toggle = true,
+    { label = L["Below fair price: include gear (random suffixes get mixed)"], toggle = true,
       get = function(c) return c.dip.includeGear end, set = function(c, v) c.dip.includeGear = v end },
-    { label = "打开拍卖行时自动查询候选物品", toggle = true,
+    { label = L["Query prices when the auction house opens"], toggle = true,
       get = function(c) return c.autoQuery end, set = function(c, v) c.autoQuery = v end },
-    { label = "自动查询每次最多几件（其余下次再查）", get = function(c) return c.maxAuto end,
-      set = function(c, v) c.maxAuto = v end, step = 50, min = 50, max = 1000, fmt = function(v) return v .. " 件" end },
-    { label = "读取 Auctionator 已有的价格", toggle = true,
+    { label = L["Max items per automatic query (the rest next time)"], get = function(c) return c.maxAuto end,
+      set = function(c, v) c.maxAuto = v end, step = 50, min = 50, max = 1000, fmt = function(v) return tostring(v) end },
+    { label = L["Read Auctionator prices"], toggle = true,
       get = function(c) return c.useAuctionator end, set = function(c, v) c.useAuctionator = v end },
-    { label = "自己的历史不足 3 天时，用图鉴的起步价", toggle = true,
+    { label = L["Use starter prices until own history has 3 days"], toggle = true,
       get = function(c) return c.useSeed end, set = function(c, v) c.useSeed = v end },
-    { label = "有新结果时自动打开本窗口", toggle = true,
+    { label = L["Open this window when something new is found"], toggle = true,
       get = function(c) return c.autoOpen end, set = function(c, v) c.autoOpen = v end },
-    { label = "有新结果时播放提示音", toggle = true,
+    { label = L["Play a sound when something new is found"], toggle = true,
       get = function(c) return c.sound end, set = function(c, v) c.sound = v end },
-    { label = "包里把不值得挂拍卖行的物品标绿（直接卖店）", toggle = true,
+    { label = L["Tint bag items better sold to a vendor"], toggle = true,
       get = function(c) return c.bags.enabled end, set = function(c, v) c.bags.enabled = v end },
-    { label = "包里标绿的比例（拍卖价 ÷ 卖店价）", get = function(c) return c.bags.ratio end,
-      set = function(c, v) c.bags.ratio = v end, step = 0.05, min = 1.0, max = 2.0,
-      fmt = function(v) return string.format("≤ %d%%", v * 100 + 0.5) end },
+    { label = L["Tint when auction price / vendor price is at most"], get = function(c) return c.bags.ratio end,
+      set = function(c, v) c.bags.ratio = v end, step = 0.05, min = 1.0, max = 2.0, fmt = pct },
 }
 
 local function buildSettings()
@@ -235,6 +238,8 @@ local function buildSettings()
         r:SetPoint("TOPLEFT", 20, y)
         local label = Text(r, "normal")
         label:SetPoint("LEFT", 0, 0)
+        label:SetWidth(360)
+        label:SetJustifyH("LEFT")
         label:SetText(s.label)
         local value = Text(r, "normal", 1, 1, 1)
         value:SetPoint("LEFT", 400, 0)
@@ -247,7 +252,7 @@ local function buildSettings()
             ns.Deals.Recalc()
         end
         if s.toggle then
-            local b = Button(r, "切换", 60)
+            local b = Button(r, L["Toggle"], 60)
             b:SetPoint("LEFT", 520, 0)
             b:SetScript("OnClick", function() apply(not s.get(ns.cfg)) end)
         else
@@ -271,19 +276,19 @@ local function buildSettings()
     ignoreRow:SetPoint("TOPLEFT", 20, y - 8)
     frame.ignoreText = Text(ignoreRow, "normal")
     frame.ignoreText:SetPoint("LEFT", 0, 0)
-    local clear = Button(ignoreRow, "清空", 60)
+    local clear = Button(ignoreRow, L["Clear"], 60)
     clear:SetPoint("LEFT", 520, 0)
     clear:SetScript("OnClick", function()
         wipe(ns.cfg.ignore)
         ns.Deals.Recalc()
     end)
-    local check = Button(ignoreRow, "检查数据来源", 110)
+    local check = Button(ignoreRow, L["Check sources"], 110)
     check:SetPoint("LEFT", 380, 0)
     check:SetScript("OnClick", function() ns.Sources.Check() end)
     settingRows[#settingRows + 1] = ignoreRow
     local tip = Text(frame, nil, 0.7, 0.7, 0.7)
     tip:SetPoint("TOPLEFT", 20, y - 44)
-    tip:SetText("按住 Shift 点 [-] [+] 一次调 10 格。改完立即用已有价格重算，不用重新查询。")
+    tip:SetText(L["Shift-click [-] [+] for steps of 10. Changes apply at once to known prices; no new query needed."])
     settingRows[#settingRows + 1] = tip
 end
 
@@ -293,7 +298,7 @@ local function refreshSettings()
         if s then
             local v = s.get(ns.cfg)
             if s.toggle then
-                r.value:SetText(v and "|cff40ff40开|r" or "|cff999999关|r")
+                r.value:SetText(v and ("|cff40ff40" .. L["On"] .. "|r") or ("|cff999999" .. L["Off"] .. "|r"))
             else
                 r.value:SetText(s.fmt(v))
             end
@@ -301,11 +306,11 @@ local function refreshSettings()
     end
     local n = 0
     for _ in pairs(ns.cfg.ignore) do n = n + 1 end
-    frame.ignoreText:SetText("已忽略的物品：" .. n .. " 件")
+    frame.ignoreText:SetText(string.format(L["Hidden items: %d"], n))
 end
 
 ---------------------------------------------------------------------------
--- 主窗口
+-- Main window
 ---------------------------------------------------------------------------
 function UI.Refresh()
     if not frame or not frame:IsShown() then return end
@@ -321,8 +326,7 @@ function UI.Refresh()
         tab:SetText(n and (tab.label .. " (" .. #n .. ")") or tab.label)
         if tab.key == current then tab:LockHighlight() else tab:UnlockHighlight() end
     end
-    local days = ns.DataDays()
-    dataText:SetText(string.format("已有 %d 天价格数据", days))
+    dataText:SetText(string.format(L["%d days of price data"], ns.DataDays()))
 end
 
 function UI.SetStatus(text)
@@ -359,8 +363,8 @@ local function build()
 
     local title = Text(frame, "normal")
     title:SetPoint("TOP", 0, -5)
-    title:SetText("AHScout 拍卖行侦察")
-    if frame.TitleText then frame.TitleText:SetText(""); end
+    title:SetText(L["AHScout Auction Scout"])
+    if frame.TitleText then frame.TitleText:SetText("") end
 
     frame.tabs = {}
     for i, t in ipairs(TABS) do
@@ -381,13 +385,13 @@ local function build()
         UI.Refresh()
     end)
 
-    local scan = Button(frame, "立即查询", 100, 24)
+    local scan = Button(frame, L["Query now"], 100, 24)
     scan:SetPoint("BOTTOMLEFT", 14, 12)
     scan:SetScript("OnClick", function() ns.Query.Start() end)
 
     statusText = Text(frame)
     statusText:SetPoint("LEFT", scan, "RIGHT", 10, 0)
-    statusText:SetWidth(300)
+    statusText:SetWidth(380)
     statusText:SetJustifyH("LEFT")
 
     dataText = Text(frame, nil, 0.7, 0.7, 0.7)
