@@ -25,6 +25,38 @@ function Src.MarkNone(itemID)
     ns.current[itemID] = { none = true, src = "查询", t = time() }
 end
 
+-- 一件物品现在的拍卖价：本次查到的 > 自己最近 3 天的记录 > Auctionator 最近 3 天的价格。
+-- 返回 价格, 来源；不知道返回 nil
+function Src.LastPrice(itemID)
+    local cur = ns.current[itemID]
+    if cur and cur.min then return cur.min, cur.src end
+    if cur and cur.none then return nil end -- 刚查过，拍卖行没有在卖
+    local realm, today = ns.Realm(), ns.DayNumber(ns.Today())
+    local days = realm.items[itemID]
+    if days then
+        local bestDay, bestMin
+        for day, s in pairs(days) do
+            if today - ns.DayNumber(day) <= 3 and (not bestDay or day > bestDay) then
+                bestDay, bestMin = day, ns.Stats.Decode(s)
+            end
+        end
+        if bestMin then return bestMin, "记录" end
+    end
+    local v1 = ns.cfg.useAuctionator and auctionatorAPI()
+    if v1 then
+        local ok, price = pcall(v1.GetAuctionPriceByItemID, ADDON, itemID)
+        if ok and type(price) == "number" and price > 0 then
+            local age = 0
+            if type(v1.GetAuctionAgeByItemID) == "function" then
+                local ok2, a = pcall(v1.GetAuctionAgeByItemID, ADDON, itemID)
+                if ok2 and type(a) == "number" then age = a end
+            end
+            if age <= 3 then return price, "Auctionator" end
+        end
+    end
+    return nil
+end
+
 -- 从 Auctionator 拉候选物品的价格。返回 今天有价的件数, 有价的件数
 function Src.PullAuctionator()
     local v1 = ns.cfg.useAuctionator and auctionatorAPI()
@@ -87,6 +119,10 @@ function Src.Check()
     end
     local ok = type(C_AuctionHouse.SearchForItemKeys) == "function" and type(C_AuctionHouse.GetBrowseResults) == "function"
     ns.Print("拍卖行查询接口：" .. (ok and "可用" or "|cffff4040不可用|r"))
+    ns.Print("查询速度：" .. ns.Query.StatsText())
+    if v1 then
+        ns.Print("最快的办法：在 Auctionator 里点一次全量扫描，本插件直接读它的价格，基本不用自己逐批查。")
+    end
     ns.Print(string.format("价格历史：%d 天。合理价要 %d 天，不够时用图鉴的起步价（%s）。",
         ns.DataDays(), ns.cfg.dip.minDays, ns.SEED.source))
 end

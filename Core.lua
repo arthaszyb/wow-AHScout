@@ -1,12 +1,12 @@
 -- AHScout: 核心（存档、设置、工具函数、命令、事件）
 -- 只读拍卖行公开挂单价格；不保存卖家名字，不上传任何数据，不自动购买。
 local ADDON, ns = ...
-ns.VERSION = "0.4.1"
+ns.VERSION = "0.5.0"
 
 local DEFAULTS = {
     keepDays = 14,            -- 每件物品保留几天的日最低价
     autoQuery = true,         -- 打开拍卖行时自动查询候选物品
-    freshSeconds = 15 * 60,   -- 同一件物品多久内不重复查询（Auctionator 今天有价的也不查）
+    maxAuto = 150,            -- 打开拍卖行时自动查询最多几件（按要紧程度排，其余下次再查）
     batchSize = 50,           -- 每次向服务器查询多少件物品
     autoOpen = true,          -- 有结果时自动打开结果窗口
     sound = true,             -- 有结果时播放提示音
@@ -132,6 +132,7 @@ function ns.Realm()
     local realms = AHScoutDB.realms
     realms[key] = realms[key] or { items = {}, days = {} }
     realms[key].days = realms[key].days or {}
+    realms[key].queried = realms[key].queried or {} -- 每件物品上次查询的时间
     return realms[key], key
 end
 

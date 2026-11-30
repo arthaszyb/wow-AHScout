@@ -58,7 +58,7 @@ function D.Run(quiet)
     if not quiet then
         ns.Print(string.format("低于商店价 %d 件，低于合理价 %d 件。", #r.vendor, #r.dip))
     end
-    if n > 0 and (not quiet or n > before) then
+    if n > before then -- 有新结果才响、才弹窗（查询中途每批都会调用）
         ns.PlayAlert()
         if ns.cfg.autoOpen then ns.UI.Show() end
     end

@@ -15,36 +15,7 @@ B.marked = {}  -- ["bag:slot"] = { itemID, count, sell, ah, src }
 
 local BAGS = { 0, 1, 2, 3, 4, 5 } -- 背包、四个包、材料包（没有的格数为 0）
 
--- 一件物品现在的拍卖价：本次查到的 > 自己最近 3 天的记录 > Auctionator 最近 3 天的价格
-function B.AHPrice(itemID)
-    local cur = ns.current[itemID]
-    if cur and cur.min then return cur.min, cur.src end
-    if cur and cur.none then return nil end -- 刚查过，拍卖行没有在卖
-    local realm, today = ns.Realm(), ns.DayNumber(ns.Today())
-    local days = realm.items[itemID]
-    if days then
-        local bestDay, bestMin
-        for day, s in pairs(days) do
-            if today - ns.DayNumber(day) <= 3 and (not bestDay or day > bestDay) then
-                bestDay, bestMin = day, ns.Stats.Decode(s)
-            end
-        end
-        if bestMin then return bestMin, "记录" end
-    end
-    local v1 = ns.cfg.useAuctionator and ns.Sources.AuctionatorAPI()
-    if v1 then
-        local ok, price = pcall(v1.GetAuctionPriceByItemID, ADDON, itemID)
-        if ok and type(price) == "number" and price > 0 then
-            local age = 0
-            if type(v1.GetAuctionAgeByItemID) == "function" then
-                local ok2, a = pcall(v1.GetAuctionAgeByItemID, ADDON, itemID)
-                if ok2 and type(a) == "number" then age = a end
-            end
-            if age <= 3 then return price, "Auctionator" end
-        end
-    end
-    return nil
-end
+function B.AHPrice(itemID) return ns.Sources.LastPrice(itemID) end
 
 -- 包里能卖店的物品（给查询用：打开拍卖行时把它们也查一遍）
 function B.SellableItemIDs()

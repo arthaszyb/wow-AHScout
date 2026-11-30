@@ -48,11 +48,30 @@ time = function(t) if t then return os.time(t) end return dayTime(fakeDay) + clo
 GetTime = function() return clock end
 
 local timers = {}
+local delayed, tickers = {}, {}
 C_Timer = {
     After = function(_, fn) timers[#timers + 1] = fn end,
-    NewTimer = function(_, fn) return { Cancel = function() end } end,
-    NewTicker = function(_, fn) return { Cancel = function() end } end,
+    -- NewTimer / NewTicker：测试里手动触发（fireTimeouts / tick）
+    NewTimer = function(_, fn)
+        local h = { fn = fn }
+        h.Cancel = function() h.cancelled = true end
+        delayed[#delayed + 1] = h
+        return h
+    end,
+    NewTicker = function(_, fn)
+        local h = { fn = fn }
+        h.Cancel = function() h.cancelled = true end
+        tickers[#tickers + 1] = h
+        return h
+    end,
 }
+local function fireTimeouts()
+    local list = delayed; delayed = {}
+    for _, h in ipairs(list) do if not h.cancelled then h.fn() end end
+end
+local function tick()
+    for _, h in ipairs(tickers) do if not h.cancelled then h.fn() end end
+end
 local function runTimers()
     local guard = 0
     while #timers > 0 and guard < 10000 do table.remove(timers, 1)(); guard = guard + 1 end
@@ -269,6 +288,7 @@ check(ns.current[3].min == 1000, "Auctionator 更新后重新读取")
 ns.cfg.autoQuery = false
 ns.current = {}
 sent = {}
+clock = clock + 7 * 3600 -- 过了 7 小时，上次查过的都该重查了
 throttleReady = false
 ev:Fire("AUCTION_HOUSE_SHOW")
 ns.Query.Start()
@@ -280,6 +300,7 @@ runTimers()
 check(not ns.Query.IsBusy(), "查询完回到空闲")
 
 -- 别人的搜索结果不当成自己的
+clock = clock + 7 * 3600
 sent = {}
 ns.current = {}
 local realSearch = C_AuctionHouse.SearchForItemKeys
@@ -333,6 +354,7 @@ check(report:find("已标绿") and report:find("2金50银"), "打开商人时报
 check(lastChat():find("还不知道拍卖价"), "还提示有几格不知道拍卖价")
 
 -- 打开拍卖行时，包里能卖店的物品也查价格（排在候选物品前面）
+clock = clock + 7 * 3600
 local queried = {}
 local realSearch2 = C_AuctionHouse.SearchForItemKeys
 C_AuctionHouse.SearchForItemKeys = function(keys)
@@ -355,6 +377,75 @@ ev:Fire("ADDON_ACTION_FORBIDDEN", "AHScout", "UseContainerItem()")
 check(AHScoutDB.blocked and AHScoutDB.blocked[1].func == "UseContainerItem()" and lastChat():find("拦下"), "被拦下时记录并提示")
 ev:Fire("ADDON_ACTION_FORBIDDEN", "别的插件", "X()")
 check(#AHScoutDB.blocked == 1, "别的插件被拦不记")
+
+
+---------------------------------------------------------------------------
+-- 查询提速
+---------------------------------------------------------------------------
+local realSearch3 = C_AuctionHouse.SearchForItemKeys
+local order = {}
+C_AuctionHouse.SearchForItemKeys = function(keys)
+    for _, k in ipairs(keys) do order[#order + 1] = k.itemID end
+    realSearch3(keys)
+end
+ns.cfg.batchSize = 1
+atr = {} -- 这段不用 Auctionator 的价格
+-- 优先级：包里的（3、2、99）→ 要紧的（图鉴确认能卖店的 5，价格贴近卖店价的 6、7）→ 其余（1、4）；自动查询最多 maxAuto 件
+clock = clock + 7 * 3600
+ns.current = {}
+ns.cfg.maxAuto = 4
+ev:Fire("AUCTION_HOUSE_SHOW")
+ns.Query.Start(true)
+runTimers()
+check(#order == 4, "自动查询只查前 maxAuto=4 件，实际 " .. #order)
+check(order[1] == 3 and order[2] == 2 and order[3] == 99 and (order[4] == 5 or order[4] == 6 or order[4] == 7),
+    "先查包里的，再查要紧的，实际 " .. table.concat(order, ","))
+-- 刚查过的，下次自动查询跳过它们，轮到别的
+order = {}
+ns.Query.Start(true)
+runTimers()
+local again = false
+for _, id in ipairs(order) do if id == 3 or id == 2 or id == 99 or id == 5 then again = true end end
+check(#order > 0 and not again, "刚查过的跳过，轮到没查过的")
+ev:Fire("AUCTION_HOUSE_CLOSED")
+
+-- 节流：通知没来也能靠定时检查发出去
+clock = clock + 7 * 3600
+ns.current = {}
+order = {}
+throttleReady = false
+ev:Fire("AUCTION_HOUSE_SHOW")
+ns.Query.Start()
+check(#order == 0, "节流中不发")
+throttleReady = true
+tick() -- 没有通知，只靠定时检查
+check(#order == 1, "定时检查发现可以发了就发")
+runTimers()
+ev:Fire("AUCTION_HOUSE_CLOSED")
+
+-- 一批没回应：跳过，最后重试一次
+clock = clock + 7 * 3600
+ns.current = {}
+order = {}
+local silent = true
+C_AuctionHouse.SearchForItemKeys = function(keys)
+    for _, k in ipairs(keys) do order[#order + 1] = k.itemID end
+    if not silent then realSearch3(keys) end
+end
+ns.cfg.maxAuto = 2
+ev:Fire("AUCTION_HOUSE_SHOW")
+ns.Query.Start(true)
+fireTimeouts()       -- 第 1 批没回应
+silent = false
+fireTimeouts()       -- 第 2 批也没回应（silent 在发送时已决定）
+runTimers()
+check(order[1] == order[3] and order[2] == order[4], "没回应的最后各重试一次：" .. table.concat(order, ","))
+check(not ns.Query.IsBusy(), "重试完结束")
+check(ns.Query.stats.timeouts >= 2, "记下没回应的批数")
+ev:Fire("AUCTION_HOUSE_CLOSED")
+C_AuctionHouse.SearchForItemKeys = realSearch3
+ns.cfg.batchSize = 50
+ns.cfg.maxAuto = 150
 
 ---------------------------------------------------------------------------
 -- 其他

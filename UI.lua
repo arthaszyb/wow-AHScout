@@ -6,7 +6,7 @@ local ADDON, ns = ...
 local UI = {}
 ns.UI = UI
 
-local ROWS, ROW_H, WIDTH, HEIGHT = 15, 20, 700, 470
+local ROWS, ROW_H, WIDTH, HEIGHT = 15, 20, 700, 500
 local TABS = {
     { key = "vendor",   label = "低于商店价" },
     { key = "dip",      label = "低于合理价" },
@@ -210,6 +210,8 @@ local SETTINGS = {
       get = function(c) return c.dip.includeGear end, set = function(c, v) c.dip.includeGear = v end },
     { label = "打开拍卖行时自动查询候选物品", toggle = true,
       get = function(c) return c.autoQuery end, set = function(c, v) c.autoQuery = v end },
+    { label = "自动查询每次最多几件（其余下次再查）", get = function(c) return c.maxAuto end,
+      set = function(c, v) c.maxAuto = v end, step = 50, min = 50, max = 1000, fmt = function(v) return v .. " 件" end },
     { label = "读取 Auctionator 已有的价格", toggle = true,
       get = function(c) return c.useAuctionator end, set = function(c, v) c.useAuctionator = v end },
     { label = "自己的历史不足 3 天时，用图鉴的起步价", toggle = true,

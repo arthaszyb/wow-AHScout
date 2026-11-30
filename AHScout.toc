@@ -2,7 +2,7 @@
 ## Title: AHScout 拍卖行侦察
 ## Notes: 查询图鉴挑出的候选物品并读取 Auctionator 的价格，找出低于商店收购价、明显低于合理价的挂单（只提示，不自动购买）
 ## Author: AHScout
-## Version: 0.4.1
+## Version: 0.5.0
 ## SavedVariables: AHScoutDB
 ## OptionalDeps: Auctionator
 
