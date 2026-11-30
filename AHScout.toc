@@ -4,7 +4,7 @@
 ## Notes: Flags auction listings below vendor price or well below their recent fair price, and tints bag items better sold to a vendor. Alerts only; never buys or sells.
 ## Notes-zhCN: 找出低于商店收购价、明显低于近期合理价的挂单，并把不值得挂拍卖行的背包物品标绿。只提示，不自动买卖。
 ## Author: arthaszyb
-## Version: 0.6.0
+## Version: 0.6.1
 ## X-License: MIT
 ## X-Website: https://github.com/arthaszyb/wow-AHScout
 ## SavedVariables: AHScoutDB

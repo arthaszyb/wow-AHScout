@@ -69,7 +69,7 @@ local function finishAll()
     local r = run
     cleanup()
     local msg = string.format(L["Query done: %d items, %d on sale, %.0f s."], r.total, r.found, GetTime() - r.started)
-    if r.skipped > 0 then msg = msg .. " " .. string.format(L["%d more next time the auction house opens."], r.skipped) end
+    if r.skipped > 0 then msg = msg .. " " .. string.format(L["%d more next time."], r.skipped) end
     status(msg)
     ns.Deals.Run()
 end

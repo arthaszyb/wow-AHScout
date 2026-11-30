@@ -11,6 +11,10 @@ It only alerts. It never buys, sells, posts or cancels anything.
 | Below fair price | Lowest buyout ≤ 65% of the fair price, and relisting at the fair price minus the 5% cut earns at least 10s each | gear excluded |
 | Bag tint | Bag items whose auction price ≤ 110% of the vendor price get a green overlay | adjustable 100%–200% |
 
+![Below vendor](media/gallery-1-below-vendor.png)
+
+*Layout preview with sample data.*
+
 The addon follows the game language: Simplified Chinese on zhCN/zhTW clients, English everywhere else.
 
 ## Installation

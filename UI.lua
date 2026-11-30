@@ -204,29 +204,29 @@ end
 local function pct(v) return string.format("%d%%", v * 100 + 0.5) end
 
 local SETTINGS = {
-    { label = L["Below vendor: minimum profit each"], get = function(c) return c.vendor.minProfit end,
+    { label = L["Below vendor: min profit each"], get = function(c) return c.vendor.minProfit end,
       set = function(c, v) c.vendor.minProfit = v end, step = 10, min = 0, max = 1000000, fmt = ns.Money },
-    { label = L["Below fair price: lowest price at most this share of fair price"], get = function(c) return c.dip.maxRatio end,
+    { label = L["Below fair price: max share of fair price"], get = function(c) return c.dip.maxRatio end,
       set = function(c, v) c.dip.maxRatio = v end, step = 0.05, min = 0.3, max = 0.9, fmt = pct },
-    { label = L["Below fair price: minimum profit each"], get = function(c) return c.dip.minProfit end,
+    { label = L["Below fair price: min profit each"], get = function(c) return c.dip.minProfit end,
       set = function(c, v) c.dip.minProfit = v end, step = 100, min = 0, max = 10000000, fmt = ns.Money },
-    { label = L["Below fair price: include gear (random suffixes get mixed)"], toggle = true,
+    { label = L["Below fair price: include gear"], toggle = true,
       get = function(c) return c.dip.includeGear end, set = function(c, v) c.dip.includeGear = v end },
-    { label = L["Query prices when the auction house opens"], toggle = true,
+    { label = L["Query when the auction house opens"], toggle = true,
       get = function(c) return c.autoQuery end, set = function(c, v) c.autoQuery = v end },
-    { label = L["Max items per automatic query (the rest next time)"], get = function(c) return c.maxAuto end,
+    { label = L["Max items per automatic query"], get = function(c) return c.maxAuto end,
       set = function(c, v) c.maxAuto = v end, step = 50, min = 50, max = 1000, fmt = function(v) return tostring(v) end },
     { label = L["Read Auctionator prices"], toggle = true,
       get = function(c) return c.useAuctionator end, set = function(c, v) c.useAuctionator = v end },
-    { label = L["Use starter prices until own history has 3 days"], toggle = true,
+    { label = L["Starter prices until 3 days of history"], toggle = true,
       get = function(c) return c.useSeed end, set = function(c, v) c.useSeed = v end },
-    { label = L["Open this window when something new is found"], toggle = true,
+    { label = L["Open window on new results"], toggle = true,
       get = function(c) return c.autoOpen end, set = function(c, v) c.autoOpen = v end },
-    { label = L["Play a sound when something new is found"], toggle = true,
+    { label = L["Sound on new results"], toggle = true,
       get = function(c) return c.sound end, set = function(c, v) c.sound = v end },
     { label = L["Tint bag items better sold to a vendor"], toggle = true,
       get = function(c) return c.bags.enabled end, set = function(c, v) c.bags.enabled = v end },
-    { label = L["Tint when auction price / vendor price is at most"], get = function(c) return c.bags.ratio end,
+    { label = L["Tint when AH price / vendor price at most"], get = function(c) return c.bags.ratio end,
       set = function(c, v) c.bags.ratio = v end, step = 0.05, min = 1.0, max = 2.0, fmt = pct },
 }
 
@@ -240,6 +240,7 @@ local function buildSettings()
         label:SetPoint("LEFT", 0, 0)
         label:SetWidth(360)
         label:SetJustifyH("LEFT")
+        label:SetWordWrap(false)
         label:SetText(s.label)
         local value = Text(r, "normal", 1, 1, 1)
         value:SetPoint("LEFT", 400, 0)
@@ -326,7 +327,7 @@ function UI.Refresh()
         tab:SetText(n and (tab.label .. " (" .. #n .. ")") or tab.label)
         if tab.key == current then tab:LockHighlight() else tab:UnlockHighlight() end
     end
-    dataText:SetText(string.format(L["%d days of price data"], ns.DataDays()))
+    dataText:SetText(string.format(L["%d days of data"], ns.DataDays()))
 end
 
 function UI.SetStatus(text)
@@ -391,8 +392,9 @@ local function build()
 
     statusText = Text(frame)
     statusText:SetPoint("LEFT", scan, "RIGHT", 10, 0)
-    statusText:SetWidth(380)
+    statusText:SetWidth(420)
     statusText:SetJustifyH("LEFT")
+    statusText:SetWordWrap(false)
 
     dataText = Text(frame, nil, 0.7, 0.7, 0.7)
     dataText:SetPoint("BOTTOMRIGHT", -18, 18)

@@ -51,6 +51,24 @@ English and Simplified Chinese; follows the game language automatically.
 
 Source code, issues and tests: https://github.com/arthaszyb/wow-AHScout
 
+## Gallery
+
+Upload from `media/`:
+
+| File | Title | Description |
+|---|---|---|
+| `gallery-1-below-vendor.png` | Below vendor | Listings cheaper than the vendor pays, with the hover tooltip. Layout preview with sample data. |
+| `gallery-2-below-fair-price.png` | Below fair price | Listings well below the 14-day fair price. Layout preview with sample data. |
+| `gallery-3-settings.png` | Settings | Every threshold adjustable in the window. Layout preview with sample data. |
+
+Replace these with in-game screenshots when available (crop out chat and other players' names).
+
+Project avatar: `media/logo-400.png` (400x400).
+
+## Changelog for 0.6.1
+
+- Shorter setting labels and status text so nothing wraps or overlaps in the window.
+
 ## Game version
 
 World of Warcraft: Infinite (client 1.60.1). If CurseForge has no matching game version, list the closest

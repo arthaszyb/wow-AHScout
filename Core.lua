@@ -2,7 +2,7 @@
 -- Reads public auction prices only. Never stores seller names, never uploads anything, never buys.
 local ADDON, ns = ...
 local L = ns.L
-ns.VERSION = "0.6.0"
+ns.VERSION = "0.6.1"
 
 local DEFAULTS = {
     keepDays = 14,            -- days of daily low prices kept per item
