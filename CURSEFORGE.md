@@ -45,7 +45,7 @@ Shows what everything in your bags is worth and marks what to sell to a vendor a
 
 **Commands**: `/bw` (window), `/bw scan` (check prices now), `/bw check` (price sources), `/bw reset` (forget prices).
 
-Source code and tests: https://github.com/arthaszyb/wow-AHScout
+Source code and tests: https://github.com/arthaszyb/wow-BagWorth
 
 ## Gallery
 

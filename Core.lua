@@ -3,7 +3,7 @@
 -- anything, never buys, sells or posts.
 local ADDON, ns = ...
 local L = ns.L
-ns.VERSION = "1.1.0"
+ns.VERSION = "1.1.1"
 
 local DEFAULTS = {
     autoQuery = true,       -- query bag item prices when the auction house opens
