@@ -1,0 +1,21 @@
+## Interface: 16001
+## Title: BagWorth
+## Title-zhCN: 包里值多少 BagWorth
+## Notes: Shows what every item in your bags is worth and marks what to sell to a vendor and what to list on the auction house. Prices bag items when you open the auction house. Never buys or sells.
+## Notes-zhCN: 显示包里每件物品值多少，标出哪些直接卖店、哪些值得上拍卖行；打开拍卖行时自动给包里物品询价。只提示，不自动买卖。
+## Author: arthaszyb
+## Version: 1.0.0
+## X-License: MIT
+## X-Website: https://github.com/arthaszyb/wow-AHScout
+## SavedVariables: BagWorthDB
+## OptionalDeps: Auctionator
+
+Locales.lua
+Core.lua
+Data.lua
+Prices.lua
+Vendor.lua
+Advice.lua
+Bags.lua
+Query.lua
+UI.lua

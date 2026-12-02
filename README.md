@@ -1,117 +1,91 @@
-# AHScout
+# BagWorth
 
-An auction house scout for **World of Warcraft: Infinite** (China client 1.60.1).
+What is everything in your bags worth, and should it go to a vendor or to the auction house?
+An addon for **World of Warcraft: Infinite** (China client 1.60.1).
 
-AHScout flags two kinds of auction listings and highlights bag items that are better sold to a vendor.
-It only alerts. It never buys, sells, posts or cancels anything.
-
-| Tab | Rule | Default |
-|---|---|---|
-| Below vendor | Lowest buyout < vendor sell price: buy and sell to a vendor | at least 50c profit each |
-| Below fair price | Lowest buyout ≤ 65% of the fair price, and relisting at the fair price minus the 5% cut earns at least 10s each | gear excluded |
-| Bag tint | Bag items whose auction price ≤ 110% of the vendor price get a green overlay | adjustable 100%–200% |
-
-![Below vendor](media/gallery-1-below-vendor.png)
+![Bag marks and tooltip](media/gallery-1-bag-marks.png)
 
 *Layout preview with sample data.*
+
+- **Prices your bags at the auction house.** Every time you open the auction house, BagWorth checks the lowest
+  buyout of each item type in your bags (only those, so it takes seconds).
+- **Knows whether a vendor really buys it.** The client's vendor price is not always honored; BagWorth separates
+  "vendor buys" (confirmed), "probably buys" and "won't buy", and learns from your own sales.
+- **Marks your bag slots.** Green border and "V" = sell to a vendor; blue border and "AH" = worth listing.
+  Works with Blizzard's bags and with bag addons whose slot buttons report their bag and slot
+  (`GetBagID` or `GetBag`, e.g. Bagnon, AdiBags). Marks are BagWorth's own frames laid over the slots;
+  nothing in the bag UI is changed.
+- **Tooltip lines** on every item: the advice, what a vendor pays, the lowest auction price and what you'd
+  get after the 5% cut, with totals for what's in your bags.
+- **Merchant summary.** Opening a merchant prints one line: how many kinds to sell and for how much.
+- Alerts only. It never buys, sells, posts or cancels anything.
 
 The addon follows the game language: Simplified Chinese on zhCN/zhTW clients, English everywhere else.
 
 ## Installation
 
-1. Download the latest release, or clone this repository.
-2. Put the folder in `Interface\AddOns\` and name it **`AHScout`** (the folder name must match `AHScout.toc`).
-3. Optional: install Auctionator. AHScout reads its prices and needs far fewer queries of its own.
+Put the folder in `Interface\AddOns\` and name it **`BagWorth`** (it must match `BagWorth.toc`).
+Optional: Auctionator; BagWorth also reads the prices it already has.
 
-The `Interface` number in the TOC (16001) is derived from the client version. If the game lists the addon
-as out of date, tick "Load out of date AddOns", or run `/run print(select(4, GetBuildInfo()))` and put that
-number in the first line of `AHScout.toc`.
+The TOC `Interface` number (16001) is derived from the client version. If the addon shows as out of date,
+tick "Load out of date AddOns", or run `/run print(select(4, GetBuildInfo()))` and put that number in
+the first line of `BagWorth.toc`.
 
-## Usage
+## How the advice works
 
-Open the auction house. AHScout first shows results from Auctionator's prices, then queries what is
-missing. Results appear after every batch; a sound plays and the window opens when something new turns up.
+For each item type in your bags:
 
-- **Left-click** a row: prints the item link (Shift-click it into the search box).
-- **Right-click** a row: on "Below vendor", marks the item as "vendor won't buy"; on "Below fair price", hides it.
-- **Hover** a row: price source, how the fair price was computed, profit each.
-- **Settings** tab: every threshold has `[-]` `[+]` buttons (Shift-click for steps of 10).
+| Advice | When |
+|---|---|
+| Sell to vendor (green, V) | what you'd get on the auction house (lowest buyout minus the 5% cut) is not more than 10% above the vendor price; or the item is bound and a vendor buys it; or it is junk |
+| List on AH (blue, AH) | the auction house pays clearly more, or vendors won't buy it and someone is selling it |
+| No price yet | not checked yet, or nobody is selling it |
 
-When a merchant opens, one chat line tells how many bag slots are tinted and roughly what a vendor pays.
+The 10% margin is adjustable (it covers the deposit and the wait). Auction prices are kept for 3 days
+(adjustable). Freshest source wins: this session's check, your saved checks, Auctionator.
 
-Commands: `/ahs` toggles the window, `/ahs scan` queries now, `/ahs check` shows which price sources
-work and how fast queries are, `/ahs reset` clears the price history for this realm and faction.
+## Does a vendor really buy it?
 
-## Where prices come from
+- **Won't buy**: the game marks the item as having no sell price, BagWorth knows it is refused
+  (e.g. Blinding Powder shows 1s 25c but vendors refuse it), or a vendor refused it for you.
+- **Buys**: you sold it to a vendor, or wuxianwow.com confirmed it.
+- **Probably buys**: the client shows a vendor price but nobody has confirmed it yet; the tooltip says so.
 
-1. **Auctionator** (if installed), through `Auctionator.API.v1`, the API it offers to other addons.
-   Today's prices are used directly; older ones fill the price history. AHScout recalculates whenever
-   Auctionator updates. Its saved data is never read or changed.
-2. **Own queries** of sellable bag items plus 617 candidate items bundled in `Data.lua`, picked from a
-   [wuxianwow.com](https://wuxianwow.com) snapshot of the PvP Alliance auction house (2026-11-26): items listed
-   below vendor price that day, items listed far below market, items with an unusually low guide price,
-   the most-listed trade goods and consumables, and common Leatherworking materials.
+Learning uses events only: while a merchant is open, a stack that disappears while your money goes up was
+sold; the game's "merchant doesn't buy that" error while you hover an item marks it as refused. You can also
+right-click an item on the "Sell to vendor" tab to mark it as refused.
 
-Queries never scan the whole auction house. They use `C_AuctionHouse.SearchForItemKeys` in batches of
-50 and are kept short:
+## Window and commands
 
-- most important first: bag items, then items near vendor price or confirmed vendor-sellable, then the rest;
-- an automatic query stops after 150 items (adjustable); the rest come up the next time;
-- recently queried items are skipped (important ones for 30 minutes, others for 6 hours);
-- while the server throttles, readiness is polled every 0.25 s; a batch without an answer for 8 s is skipped
-  and retried once at the end.
-
-The fastest way to get prices is one full scan in Auctionator; AHScout then barely queries anything itself.
-
-## Fair price
-
-- **Own history**: the median of the daily lowest prices over the last 14 days (today excluded), once
-  there are at least 3 days.
-- **Starter price**: until then, the lower-quartile price from the bundled snapshot (about 300 common items).
-  Used only on Alliance characters, expires 14 days after the snapshot, and can be turned off.
-
-## Vendor prices that vendors don't honor
-
-The vendor price in the client data is not always honored by the server (Blinding Powder, for example,
-shows 1s 25c but vendors refuse it). An item is listed under "Below vendor" only if wuxianwow.com confirmed
-that vendors buy it, or its own fair price is not below the vendor price. Items you mark as "vendor won't
-buy" are never listed. Bag tint skips items the game flags as having no vendor value.
+`/bw` opens the window: Sell to vendor, List on AH, No price yet, Settings. Totals are at the bottom.
+`/bw scan` checks prices now (auction house open), `/bw check` shows which price sources work,
+`/bw reset` forgets the auction prices of this realm and faction.
 
 ## Safety and policy
 
-- Free and fully open source (MIT). No ads, no donation requests.
-- No automation: every purchase or sale is the player's own click.
-- No player data: seller names are never read or stored; the history holds item IDs, dates and prices only.
-  Nothing is uploaded; the addon has no network access.
-- Blizzard's UI is never modified. The bag tint is the addon's own frame positioned over the slot;
-  Blizzard's bag and auction house frames are only read. Changing Blizzard UI from addon code taints it,
-  and the game then blocks later purchases or vendor sales and blames the addon.
-- If the game ever does block an action, AHScout prints which function it was and keeps the last 20 in
-  its saved data.
+- Free and open source (MIT). No ads, no donation requests.
+- No automation: every sale and purchase is your own click.
+- No player data: seller names are never read; saved prices are item IDs, prices and times only. Nothing is
+  uploaded; the addon has no network access.
+- No changes to anyone else's UI: no hooks on Blizzard or bag-addon functions or scripts, nothing written
+  onto their frames. Changing Blizzard UI from addon code taints it, and the game then blocks vendor sales or
+  purchases and blames the addon. If the game ever blocks something anyway, BagWorth prints which function.
 
 ## Game API used
 
-All of these are in the 1.60.1 client's API documentation (as indexed at wuxianwow.com/api, build 1.60.1.71037):
+In the 1.60.1 client's API documentation (wuxianwow.com/api, build 1.60.1.71037):
+`C_Container.GetContainerNumSlots`, `GetContainerItemInfo` (`hasNoValue`, `isBound`, `quality`),
+`C_AuctionHouse.SearchForItemKeys`, `MakeItemKey`, `GetBrowseResults`, `HasFullBrowseResults`,
+`RequestMoreBrowseResults`, `IsThrottledMessageSystemReady`, `C_Item.GetItemInfo`, `GetItemNameByID`,
+`RequestLoadItemDataByID`, `C_Timer`, `GetMoney`, `GetLocale`, `GetRealmName`, `UnitFactionGroup`, `GetTime`;
+events `AUCTION_HOUSE_SHOW/CLOSED`, `AUCTION_HOUSE_BROWSE_RESULTS_UPDATED/ADDED`, `AUCTION_HOUSE_BROWSE_FAILURE`,
+`AUCTION_HOUSE_THROTTLED_SYSTEM_READY`, `BAG_UPDATE_DELAYED`, `MERCHANT_SHOW/CLOSED`, `PLAYER_MONEY`,
+`UI_ERROR_MESSAGE`, `ADDON_LOADED`, `PLAYER_LOGIN`, `SAVED_VARIABLES_TOO_LARGE`, `ADDON_ACTION_BLOCKED/FORBIDDEN`.
 
-- Auction house: `C_AuctionHouse.SearchForItemKeys`, `MakeItemKey`, `GetBrowseResults`, `HasFullBrowseResults`,
-  `RequestMoreBrowseResults`, `IsThrottledMessageSystemReady`; events `AUCTION_HOUSE_SHOW`, `AUCTION_HOUSE_CLOSED`,
-  `AUCTION_HOUSE_BROWSE_RESULTS_UPDATED`, `AUCTION_HOUSE_BROWSE_RESULTS_ADDED`, `AUCTION_HOUSE_BROWSE_FAILURE`,
-  `AUCTION_HOUSE_THROTTLED_SYSTEM_READY`
-- Items and bags: `C_Item.GetItemInfo`, `GetItemInfoInstant`, `GetItemNameByID`, `RequestLoadItemDataByID`,
-  `C_Container.GetContainerNumSlots`, `GetContainerItemInfo`; events `BAG_UPDATE_DELAYED`, `MERCHANT_SHOW`
-- Other: `C_Timer.After`, `NewTimer`, `NewTicker`, `C_Sound.PlaySound`, `GetLocale`, `GetRealmName`,
-  `UnitFactionGroup`, `GetTime`, `IsShiftKeyDown`, `date`, `time`, `wipe`; events `ADDON_LOADED`, `PLAYER_LOGIN`,
-  `SAVED_VARIABLES_TOO_LARGE`, `ADDON_ACTION_BLOCKED`, `ADDON_ACTION_FORBIDDEN`
-
-Not in the documentation, and wrapped so a failure falls back safely: Blizzard frame templates (used only for
-AHScout's own window and buttons), `Enum.AuctionHouseSortOrder` (falls back to the documented value 0),
-Auctionator's API, and the read-only `GetBagID` of bag slot buttons.
-
-## Localization
-
-`Locales.lua` holds the Chinese strings; English text is the key itself, so a missing translation falls
-back to English. The test suite checks that every string in the code has a translation with the same
-placeholders. Translations into other languages are welcome.
+In the client but not documented, used read-only and guarded: `EnumerateFrames` (finding slot buttons),
+the slot buttons' `GetBagID`/`GetBag`/`GetID`, `TooltipDataProcessor.AddTooltipPostCall` (falls back to
+`GameTooltip:HookScript("OnTooltipSetItem")`), `ERR_VENDOR_DOESNT_BUY`, Blizzard frame templates for
+BagWorth's own window, and Auctionator's public API.
 
 ## Tests
 
@@ -119,18 +93,18 @@ placeholders. Translations into other languages are welcome.
 lua5.1 tests/test_logic.lua
 ```
 
-67 checks against a simulated game API and Auctionator: queries, both opportunity kinds, starter prices,
-Auctionator reads, throttling, retries, hiding, bag tint, blocked-action logging and localization.
-The tests do not replace in-game testing.
+54 checks against a simulated game: advice rules, vendor learning, price ages, Auctionator, throttling,
+retries, slot discovery for Blizzard and Bagnon-style buttons, nothing written onto foreign frames,
+tooltips, merchant summary and full translation coverage. Not a substitute for in-game testing.
 
 ## Known limits
 
+- Bag addons whose slot buttons don't report bag and slot get no marks; tooltip lines and the merchant
+  summary still work there.
+- While BagWorth checks prices, the auction house browse list shows the checked items. Turn off
+  "Check prices when the auction house opens" if that gets in the way and use "Check prices" instead.
 - Auctionator's API calls follow its public v1 API but could not be checked against its source here;
-  `/ahs check` shows whether prices come through.
-- While AHScout queries, the auction house browse list shows the queried items. Turn off "Query prices when
-  the auction house opens" if that gets in the way, and use "Query now" instead.
-- Bag tint supports Blizzard's own bags (separate and combined). With other bag addons the merchant chat
-  summary still works.
+  `/bw check` shows whether prices come through.
 
 ## License
 

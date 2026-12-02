@@ -1,5 +1,4 @@
--- Offline tests: simulated game API and Auctionator. Covers queries, both opportunity kinds, starter prices,
--- Auctionator reads, throttling, hiding, bag tint and localization.
+-- BagWorth offline tests: simulated game API, bags, auction house, merchant and Auctionator.
 -- Run from the addon folder: lua5.1 tests/test_logic.lua
 local passed, failed = 0, 0
 local function check(cond, name)
@@ -25,9 +24,8 @@ CreateFrame = function()
     eventFrame = eventFrame or f
     return f
 end
-UIParent, GameTooltip = newStub(), newStub()
+UIParent = newStub()
 tinsert, wipe = table.insert, function(t) for k in pairs(t) do t[k] = nil end return t end
-IsShiftKeyDown = function() return false end
 local gameLocale = "enUS"
 GetLocale = function() return gameLocale end
 local chat = {}
@@ -35,84 +33,74 @@ DEFAULT_CHAT_FRAME = { AddMessage = function(_, m) chat[#chat + 1] = m; if os.ge
 local function lastChat() return chat[#chat] or "" end
 SlashCmdList = {}
 GetRealmName = function() return "TestRealm" end
-local faction = "Alliance"
-UnitFactionGroup = function() return faction end
-
-local fakeDay = 20261117
-local function dayTime(day)
-    return os.time({ year = math.floor(day / 10000), month = math.floor(day / 100) % 100, day = day % 100, hour = 12 })
-end
-local clock = 0
-date = function(fmt, t)
-    if t then return os.date(fmt, t) end
-    return tostring(fakeDay)
-end
-time = function(t) if t then return os.time(t) end return dayTime(fakeDay) + clock end
+UnitFactionGroup = function() return "Alliance" end
+local clock = 1000000
+time = function(t) if t then return os.time(t) end return clock end
 GetTime = function() return clock end
+local money = 0
+GetMoney = function() return money end
+ERR_VENDOR_DOESNT_BUY = "That merchant doesn't buy that item."
 
-local timers = {}
-local delayed, tickers = {}, {}
+local timers, delayed, tickers = {}, {}, {}
 C_Timer = {
     After = function(_, fn) timers[#timers + 1] = fn end,
-    -- NewTimer / NewTicker fire only when the test calls fireTimeouts() / tick()
-    NewTimer = function(_, fn)
-        local h = { fn = fn }
-        h.Cancel = function() h.cancelled = true end
-        delayed[#delayed + 1] = h
-        return h
-    end,
-    NewTicker = function(_, fn)
-        local h = { fn = fn }
-        h.Cancel = function() h.cancelled = true end
-        tickers[#tickers + 1] = h
-        return h
-    end,
+    NewTimer = function(_, fn) local h = { fn = fn }; h.Cancel = function() h.cancelled = true end; delayed[#delayed + 1] = h; return h end,
+    NewTicker = function(_, fn) local h = { fn = fn }; h.Cancel = function() h.cancelled = true end; tickers[#tickers + 1] = h; return h end,
 }
-local function fireTimeouts()
-    local list = delayed; delayed = {}
-    for _, h in ipairs(list) do if not h.cancelled then h.fn() end end
-end
-local function tick()
-    for _, h in ipairs(tickers) do if not h.cancelled then h.fn() end end
-end
-local function runTimers()
-    local guard = 0
-    while #timers > 0 and guard < 10000 do table.remove(timers, 1)(); guard = guard + 1 end
-end
-local sounds = 0
-C_Sound = { PlaySound = function() sounds = sounds + 1 end }
+local function runTimers() local g = 0 while #timers > 0 and g < 10000 do table.remove(timers, 1)(); g = g + 1 end end
+local function fireTimeouts() local l = delayed; delayed = {}; for _, h in ipairs(l) do if not h.cancelled then h.fn() end end end
+local function tick() for _, h in ipairs(tickers) do if not h.cancelled then h.fn() end end end
+C_Sound = { PlaySound = function() end }
 
+-- Items: sell = client vendor price
 local ITEMS = {
-    [1] = { name = "Test Cloth", sell = 100, class = 7 },
-    [2] = { name = "Test Leather", sell = 500, class = 7 },
-    [3] = { name = "Test Junk", sell = 5000, class = 15 },
-    [4] = { name = "Test Cloak", sell = 100, class = 4 },
-    [5] = { name = "Uncached Item", sell = 9000, class = 15, uncached = true },
-    [6] = { name = "Fake Vendor Price (like Blinding Powder)", sell = 125, class = 15 },
-    [7] = { name = "Usual Price Above Vendor", sell = 300, class = 15 },
+    [1]  = { name = "Linen Cloth", sell = 13 },
+    [2]  = { name = "Silk Cloth", sell = 150 },
+    [3]  = { name = "Broken Tooth", sell = 500, quality = 0 },
+    [4]  = { name = "Soulbound Ring", sell = 2000 },
+    [5]  = { name = "Quest Note", sell = 0 },
+    [6]  = { name = "Blinding Powder", sell = 125 },
+    [7]  = { name = "Rare Pattern", sell = 100 },
+    [8]  = { name = "Mystery Gem", sell = 300 },
+    [728] = { name = "Confirmed Vendor Item", sell = 1000 },
 }
 C_Item = {
-    GetItemInfo = function(id)
-        local it = ITEMS[id]
-        if not it or it.uncached then return nil end
-        return it.name, "[" .. it.name .. "]", 1, 1, 1, "", "", 20, "", 0, it.sell
-    end,
-    GetItemInfoInstant = function(id) return id, "", "", "", 0, ITEMS[id] and ITEMS[id].class end,
+    GetItemInfo = function(id) local it = ITEMS[id]; if not it then return nil end
+        return it.name, "[" .. it.name .. "]", it.quality or 1, 1, 1, "", "", 20, "", 0, it.sell end,
     GetItemNameByID = function(id) return ITEMS[id] and ITEMS[id].name end,
-    RequestLoadItemDataByID = function(id) if ITEMS[id] then ITEMS[id].uncached = nil end end,
+    RequestLoadItemDataByID = function() end,
 }
 
--- Auction house: market[itemID] = { min, qty }; results are delivered on the next runTimers()
+-- Bags: bag 0, slots 1..9
+local bag = {
+    [1] = { itemID = 1, stackCount = 20 },                      -- AH 15c vs vendor 13c -> vendor
+    [2] = { itemID = 2, stackCount = 10 },                      -- AH 80s vs vendor 1s50c -> auction
+    [3] = { itemID = 3, stackCount = 2, quality = 0 },          -- junk, no AH price -> vendor
+    [4] = { itemID = 4, stackCount = 1, isBound = true },       -- bound, vendor buys -> vendor
+    [5] = { itemID = 5, stackCount = 1, hasNoValue = true },    -- no value -> none
+    [6] = { itemID = 6, stackCount = 5 },                       -- vendors refuse (Data), AH 90c -> auction
+    [7] = { itemID = 7, stackCount = 1 },                       -- not on sale -> unknown
+    [8] = { itemID = 8, stackCount = 3 },                       -- not on sale -> unknown
+    [9] = { itemID = 1, stackCount = 5 },                       -- second stack of linen
+}
+C_Container = {
+    GetContainerNumSlots = function(b) return b == 0 and 9 or 0 end,
+    GetContainerItemInfo = function(b, s) return b == 0 and bag[s] or nil end,
+}
+
+-- Auction house
 local market, browse, sent, throttleReady = {}, {}, {}, true
 C_AuctionHouse = {
     MakeItemKey = function(id) return { itemID = id, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 } end,
     IsThrottledMessageSystemReady = function() return throttleReady end,
     SearchForItemKeys = function(keys)
-        sent[#sent + 1] = #keys
+        local ids = {}
+        for _, k in ipairs(keys) do ids[#ids + 1] = k.itemID end
+        sent[#sent + 1] = ids
         local res = {}
         for _, k in ipairs(keys) do
             local m = market[k.itemID]
-            if m then res[#res + 1] = { itemKey = k, totalQuantity = m.qty, minPrice = m.min, containsOwnerItem = false } end
+            if m then res[#res + 1] = { itemKey = k, totalQuantity = m.qty, minPrice = m.min } end
         end
         timers[#timers + 1] = function() browse = res; eventFrame:Fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED") end
     end,
@@ -123,381 +111,270 @@ C_AuctionHouse = {
 
 -- Auctionator public API (simulated)
 local atr = {}
-local atrCallback
 Auctionator = { API = { v1 = {
-    GetAuctionPriceByItemID = function(caller, id) assert(caller == "AHScout") return atr[id] and atr[id].price end,
-    GetAuctionAgeByItemID = function(caller, id) return atr[id] and atr[id].age end,
-    RegisterForDBUpdate = function(caller, cb) atrCallback = cb end,
+    GetAuctionPriceByItemID = function(caller, id) assert(caller == "BagWorth") return atr[id] and atr[id].price end,
+    GetAuctionAgeByItemID = function(_, id) return atr[id] and atr[id].age end,
+    RegisterForDBUpdate = function() end,
 } } }
 
-
--- Bags: bag 0 has 4 slots
-local bagItems = {
-    [1] = { itemID = 3, stackCount = 5 },                   -- auction 20s <= vendor 50s -> tint
-    [2] = { itemID = 2, stackCount = 10 },                  -- auction 40s far above vendor 5s -> no tint
-    [3] = { itemID = 3, stackCount = 1, hasNoValue = true },-- no vendor value -> no tint
-    [4] = { itemID = 99, stackCount = 1 },                  -- auction price unknown -> no tint
-}
-C_Container = {
-    GetContainerNumSlots = function(bag) return bag == 0 and 4 or 0 end,
-    GetContainerItemInfo = function(bag, slot) return bag == 0 and bagItems[slot] or nil end,
-}
-ITEMS[99] = { name = "Unpriced Item", sell = 100, class = 15 }
-local buttons = {}
-for slot = 1, 4 do
-    -- plain tables, like in game: missing fields are nil; the addon must not write anything onto them
-    buttons[slot] = {
-        GetBagID = function() return 0 end,
-        GetID = function() return slot end,
-        IsVisible = function() return true end,
-        GetFrameStrata = function() return "MEDIUM" end,
-        GetFrameLevel = function() return 3 end,
-    }
+-- Frames for slot-button discovery: Blizzard style (GetBagID), Bagnon style (GetBag), and unrelated ones.
+-- Plain tables like in game: the addon must not write anything onto them.
+local function slotButton(kind, b, s)
+    local t = {}
+    t.IsVisible = function() return not t.hidden end
+    t.IsObjectType = function(_, ty) return ty == "Button" end
+    t.GetID = function() return s end
+    t.GetFrameStrata = function() return "MEDIUM" end
+    t.GetFrameLevel = function() return 3 end
+    if kind == "blizzard" then t.GetBagID = function() return b end else t.GetBag = function() return b end end
+    return t
 end
-ContainerFrame1 = {
-    IsVisible = function() return true end,
-    GetChildren = function() return buttons[1], buttons[2], buttons[3], buttons[4] end,
-}
--- Blizzard bag UI function: the addon must not call it
-ContainerFrameUtil_EnumerateContainerFrames = function() error("addon must not call Blizzard bag UI functions") end
+local allFrames = {}
+for s = 1, 5 do allFrames[#allFrames + 1] = slotButton("blizzard", 0, s) end
+for s = 6, 9 do allFrames[#allFrames + 1] = slotButton("bagnon", 0, s) end
+allFrames[#allFrames + 1] = { IsVisible = function() return true end, IsObjectType = function() return true end, GetID = function() return 1 end }
+allFrames[#allFrames + 1] = { IsForbidden = function() return true end, IsVisible = function() error("forbidden frame touched") end }
+allFrames[#allFrames + 1] = slotButton("blizzard", -1, 1) -- bank slot: not a bag
+local keyCount = {}
+for i, f in ipairs(allFrames) do local n = 0 for _ in pairs(f) do n = n + 1 end keyCount[i] = n end
+EnumerateFrames = function(prev)
+    if not prev then return allFrames[1] end
+    for i, f in ipairs(allFrames) do if f == prev then return allFrames[i + 1] end end
+end
+
+-- Tooltip
+local tooltipLines, postCall, hoveredOwner = {}, nil, nil
+GameTooltip = newStub()
+rawset(GameTooltip, "AddLine", function(_, text) tooltipLines[#tooltipLines + 1] = text end)
+rawset(GameTooltip, "GetOwner", function() return hoveredOwner end)
+TooltipDataProcessor = { AddTooltipPostCall = function(_, fn) postCall = fn end }
+Enum = { TooltipDataType = { Item = 0 }, AuctionHouseSortOrder = { Price = 0 } }
+
 ---------------------------------------------------------------------------
 -- Load the addon
 ---------------------------------------------------------------------------
 local ns = {}
-for _, file in ipairs({ "Locales.lua", "Core.lua", "Data.lua", "Stats.lua", "Sources.lua", "Query.lua", "Deals.lua", "Bags.lua", "UI.lua" }) do
-    assert(loadfile(file))("AHScout", ns)
+for _, file in ipairs({ "Locales.lua", "Core.lua", "Data.lua", "Prices.lua", "Vendor.lua", "Advice.lua", "Bags.lua", "Query.lua", "UI.lua" }) do
+    assert(loadfile(file))("BagWorth", ns)
 end
-check(#(function() local t = {} for k in pairs(ns.SEED.items) do t[#t + 1] = k end return t end)() > 500, "bundled candidate list has more than 500 items")
--- small list for the tests
-ns.SEED = { source = "test", day = 20261126, faction = "Alliance", items = { [1] = 3000, [2] = 0, [3] = 0, [4] = 0, [5] = 0, [6] = 0, [7] = 0 },
-    vendorOK = { [3] = true, [5] = true } }
-
 local ev = eventFrame
-ev:Fire("ADDON_LOADED", "AHScout")
-ev:Fire("PLAYER_LOGIN")
-check(atrCallback ~= nil, "registers for Auctionator price updates at login")
+ev:Fire("ADDON_LOADED", "BagWorth")
 ns.cfg.autoQuery = false
+ev:Fire("PLAYER_LOGIN")
+check(postCall ~= nil and ns.Bags.tooltipHook == "postcall", "tooltip lines use the tooltip post-call hook")
+ns.DATA.vendorRefuses[6] = true -- item 6 plays Blinding Powder in these tests
 
-local function openAndQuery(day)
-    fakeDay = day
-    ns.current = {}
-    ev:Fire("AUCTION_HOUSE_SHOW")
-    ns.Query.Start()
-    runTimers()
-    ev:Fire("AUCTION_HOUSE_CLOSED")
-end
+local function advice(slot) local r = ns.Advice.bySlot["0:" .. slot]; return r and r.advice end
 
 ---------------------------------------------------------------------------
--- 10 days of history: item 1 about 30s, item 2 about 1g
+-- Before any auction price
 ---------------------------------------------------------------------------
-market = { [1] = { min = 3000, qty = 200 }, [2] = { min = 10000, qty = 50 }, [4] = { min = 50000, qty = 6 },
-           [6] = { min = 60, qty = 7000 }, [7] = { min = 500, qty = 40 } }
-for day = 20261117, 20261126 do openAndQuery(day) end
-check(ns.DataDays() == 10, "10 days of history collected, got " .. ns.DataDays())
+check(advice(3) == "vendor", "junk with a vendor price -> vendor without an auction price")
+check(advice(4) == "vendor", "bound item a vendor buys -> vendor")
+check(advice(5) == "unknown", "no sell price but tradeable -> unknown until checked")
+check(advice(1) == "unknown" and advice(7) == "unknown", "tradeable items without an auction price -> unknown")
 
--- day 11: item 2 lowest 40s; item 3 lowest 20s (vendor pays 50s); item 5 not cached locally; item 4 (gear) 1g
-market = { [1] = { min = 3000, qty = 200 }, [2] = { min = 4000, qty = 60 }, [3] = { min = 2000, qty = 3 },
-           [4] = { min = 10000, qty = 7 }, [5] = { min = 1000, qty = 1 }, [6] = { min = 58, qty = 7000 }, [7] = { min = 100, qty = 3 } }
-sounds = 0
-fakeDay = 20261127
-ns.current = {}
+---------------------------------------------------------------------------
+-- Opening the auction house prices the bags
+---------------------------------------------------------------------------
+market = { [1] = { min = 15, qty = 4000 }, [2] = { min = 8000, qty = 120 }, [6] = { min = 90, qty = 7000 } }
 ev:Fire("AUCTION_HOUSE_SHOW")
 ns.Query.Start()
 runTimers()
-local r = ns.Deals.results
-
-local function has(list, id) for _, x in ipairs(list) do if x.itemID == id then return x end end end
-check(has(r.vendor, 3) and has(r.vendor, 3).profit == 3000, "item 3: vendor 50s - lowest 20s = 30s profit each")
-local d2 = has(r.dip, 2)
-check(d2 and d2.ref == 10000 and d2.refNote == "own data, 10 days", "item 2 fair price 1g (own data, 10 days)")
-check(d2 and math.abs(d2.profit - (10000 * 0.95 - 4000)) < 0.01, "item 2 profit = fair price minus 5% cut minus lowest")
-check(not has(r.dip, 4), "gear excluded from below-fair-price by default")
-check(not has(r.dip, 1), "item 1 priced normally, not listed")
-check(sounds >= 1, "sound plays when results appear")
--- item 5: no vendor price at first, available on recalculation
-ns.Deals.Recalc()
-check(has(r.vendor, 5), "item 5 listed below vendor once its data loads")
-check(lastChat():find("Below vendor price"), "one chat summary line after the query")
-
--- Trusting the vendor price
-check(not has(r.vendor, 6), "item usually listed below vendor price (like Blinding Powder) is not listed")
-check(has(r.vendor, 7), "item whose own usual price is above vendor price can be listed")
-ns.cfg.noVendor[7] = true
-ns.Deals.Recalc()
-check(not has(r.vendor, 7), "not listed once marked vendor-won't-buy")
-ns.cfg.noVendor[7] = nil
-check(ns.cfg.noVendor[5530] == true, "Blinding Powder is marked vendor-won't-buy by default")
-
--- Hiding
-ns.cfg.ignore[3] = true
-ns.Deals.Recalc()
-check(not has(r.vendor, 3), "item 3 gone once hidden")
-wipe(ns.cfg.ignore)
-
--- automatic query skips items queried moments ago
-local before = #sent
-ns.Query.Start(true)
-runTimers()
-check(#sent == before, "no request for items queried moments ago")
+local q = {}
+for _, batch in ipairs(sent) do for _, id in ipairs(batch) do q[#q + 1] = id end end
+table.sort(q)
+check(table.concat(q, ",") == "1,2,3,5,6,7,8", "checks only auctionable item types in the bags, once each: " .. table.concat(q, ","))
+check(advice(1) == "vendor", "AH 15c, net 14.25c <= vendor 13c x 1.10 -> vendor")
+check(advice(9) == "vendor", "second stack gets the same advice")
+check(advice(2) == "auction", "AH 80s far above vendor 1s50c -> auction")
+check(advice(6) == "auction", "vendors refuse Blinding Powder -> auction even at 90c")
+check(advice(7) == "unknown" and advice(8) == "unknown", "nobody selling -> unknown")
+check(advice(5) == "none", "no sell price and nobody selling it -> none")
+local linen = ns.Advice.byItem[1]
+check(linen.count == 25 and linen.total == 13 * 25, "linen total covers both stacks at vendor price")
+check(math.abs(ns.Advice.byItem[2].total - 8000 * 0.95 * 10) < 0.01, "silk total = AH net x 10")
+ns.cfg.ratio = 1.0; ns.Refresh()
+check(advice(1) == "auction", "no margin required: 14.25c > 13c -> auction")
+ns.cfg.ratio = 1.10; ns.Refresh()
 ev:Fire("AUCTION_HOUSE_CLOSED")
 
 ---------------------------------------------------------------------------
--- Starter prices: a new realm without history
+-- Saved prices, age limit, Auctionator
 ---------------------------------------------------------------------------
-GetRealmName = function() return "NewRealm" end
-market = { [1] = { min = 1000, qty = 10 } }
-openAndQuery(20261127)
-local d1 = has(ns.Deals.results.dip, 1)
-check(d1 and d1.ref == 3000 and d1.refNote == "wuxianwow.com 11-26", "starter price used without history")
-faction = "Horde"
-ns.Deals.Recalc()
-check(not has(ns.Deals.results.dip, 1), "Horde does not use the Alliance starter prices")
-faction = "Alliance"
-ns.cfg.useSeed = false
-ns.Deals.Recalc()
-check(not has(ns.Deals.results.dip, 1), "starter prices off -> not used")
-ns.cfg.useSeed = true
+ns.current = {}
+clock = clock + 3600
+ns.Refresh()
+local _, _, src = ns.Prices.Get(2)
+check(advice(2) == "auction" and src == "saved", "an hour-old saved price is still used")
+clock = clock + 4 * 86400
+ns.Refresh()
+check(advice(2) == "unknown", "prices older than 3 days are dropped")
+atr[2] = { price = 7000, age = 0 }
+ns.Refresh()
+local p, _, src2 = ns.Prices.Get(2)
+check(p == 7000 and src2 == "Auctionator" and advice(2) == "auction", "Auctionator's price of today fills in")
+atr[2] = { price = 7000, age = 5 }
+ns.Refresh()
+check(ns.Prices.Get(2) == nil, "Auctionator price older than 3 days ignored")
 
 ---------------------------------------------------------------------------
--- Auctionator: today's prices used directly; older prices fill history; automatic query skips them
+-- Automatic check, throttle, timeouts, foreign results
 ---------------------------------------------------------------------------
-GetRealmName = function() return "TestRealm" end
-fakeDay = 20261128
-ns.current = {}
-atr = { [2] = { price = 4500, age = 0 }, [3] = { price = 1500, age = 0 }, [1] = { price = 2900, age = 3 } }
-market = {}
 sent = {}
+atr[2] = { price = 7000, age = 0 }
 ns.cfg.autoQuery = true
 ev:Fire("AUCTION_HOUSE_SHOW")
-check(ns.current[2] and ns.current[2].src == "Auctionator" and ns.current[2].min == 4500, "Auctionator's prices read first when the auction house opens")
-check(has(ns.Deals.results.vendor, 3) and has(ns.Deals.results.dip, 2), "results from Auctionator prices alone")
-local realm = ns.Realm()
-check(realm.items[1][20261125] ~= nil, "Auctionator price from 3 days ago fills history")
 runTimers()
-local total = 0
-for _, n in ipairs(sent) do total = total + n end
-check(total == 6, "automatic query covers 5 candidates without an Auctionator price today + 1 bag item, got " .. total)
-ev:Fire("AUCTION_HOUSE_CLOSED")
-
--- Auctionator update callback triggers a recalculation
-atr[3] = { price = 1000, age = 0 }
-atrCallback()
-runTimers()
-check(ns.current[3].min == 1000, "re-read after Auctionator updates")
-
----------------------------------------------------------------------------
--- Throttle: nothing sent until the server is ready
----------------------------------------------------------------------------
-ns.cfg.autoQuery = false
-ns.current = {}
+local auto = {}
+for _, batch in ipairs(sent) do for _, id in ipairs(batch) do auto[id] = true end end
+check(auto[1] and not auto[2], "automatic check skips what Auctionator priced today")
 sent = {}
-clock = clock + 7 * 3600 -- 7 hours later: everything is due again
+ns.Query.Start(true)
+runTimers()
+check(#sent == 0, "automatic check skips items checked minutes ago")
+ev:Fire("AUCTION_HOUSE_CLOSED")
+ns.cfg.autoQuery = false
+
+clock = clock + 3600
+sent = {}
 throttleReady = false
 ev:Fire("AUCTION_HOUSE_SHOW")
 ns.Query.Start()
 check(#sent == 0, "nothing sent while throttled")
 throttleReady = true
-ev:Fire("AUCTION_HOUSE_THROTTLED_SYSTEM_READY")
-check(#sent == 1, "sent once the server allows")
+tick()
+check(#sent == 1, "polling sends once the server allows, even without the event")
 runTimers()
-check(not ns.Query.IsBusy(), "idle after the query")
+check(not ns.Query.IsBusy(), "done after the check")
 
--- Someone else's search results are not taken as ours
-clock = clock + 7 * 3600
-sent = {}
-ns.current = {}
+clock = clock + 3600
 local realSearch = C_AuctionHouse.SearchForItemKeys
-C_AuctionHouse.SearchForItemKeys = function(keys) sent[#sent + 1] = #keys end
+C_AuctionHouse.SearchForItemKeys = function() end -- no answer
+ns.Query.Start()
+C_AuctionHouse.SearchForItemKeys = realSearch
+fireTimeouts()
+runTimers()
+check(not ns.Query.IsBusy() and ns.Query.stats.timeouts >= 1, "unanswered batch retried once, then done")
+C_AuctionHouse.SearchForItemKeys = function() end
+clock = clock + 3600
 ns.Query.Start()
 browse = { { itemKey = { itemID = 999 }, minPrice = 1, totalQuantity = 1 } }
 ev:Fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
-check(ns.Query.IsBusy() and ns.current[1] == nil, "foreign search results ignored")
--- auction house closed mid-query
+check(ns.Query.IsBusy(), "someone else's search results are ignored")
 ev:Fire("AUCTION_HOUSE_CLOSED")
-check(not ns.Query.IsBusy(), "query stops when the auction house closes")
+check(not ns.Query.IsBusy(), "closing the auction house stops the check")
 C_AuctionHouse.SearchForItemKeys = realSearch
 
-
 ---------------------------------------------------------------------------
--- Bag tint
+-- Learning what vendors buy
 ---------------------------------------------------------------------------
-ns.current[3] = { min = 2000, qty = 3, src = "query", t = time() }
-ns.current[2] = { min = 4000, qty = 3, src = "query", t = time() }
-ns.Bags.Update()
-local function tinted(slot) return ns.Bags.marked["0:" .. slot] ~= nil end
-check(tinted(1), "item with auction price below vendor price tinted")
-check(not tinted(2), "item with auction price far above vendor price not tinted")
-check(not tinted(3), "item without vendor value not tinted")
-check(not tinted(4), "item without known auction price not tinted")
-ns.current[3] = { min = 5400, qty = 3, src = "query", t = time() }
-ns.Bags.Update()
-check(tinted(1), "auction 54s <= vendor 50s x 110% also tinted")
-ns.current[3] = { min = 5600, qty = 3, src = "query", t = time() }
-ns.Bags.Update()
-check(not tinted(1), "auction 56s > 55s not tinted, old tint cleared")
-ns.cfg.bags.ratio = 1.2
-ns.Bags.Update()
-check(tinted(1), "tinted again at 120%")
-ns.cfg.noVendor[3] = true
-ns.Bags.Update()
-check(not tinted(1), "vendor-won't-buy item not tinted")
-ns.cfg.noVendor[3] = nil
-ns.cfg.bags.enabled = false
-ns.Bags.Update()
-check(not tinted(1), "all cleared when the feature is off")
-ns.cfg.bags.enabled = true
-ns.Bags.Update()
-check(ns.Bags.painted == 1, "overlay only on the 1 tinted slot, got " .. tostring(ns.Bags.painted))
-local keys = 0
-for _, btn in ipairs(buttons) do for _ in pairs(btn) do keys = keys + 1 end end
-check(keys == 4 * 5, "nothing written onto Blizzard's slot buttons")
+check(ns.Vendor.Status(8) == "likely", "unconfirmed client vendor price is 'likely'")
+check(ns.Vendor.Status(728) == "buys", "wuxianwow.com-confirmed item is 'buys'")
+check(ns.Vendor.Status(6) == "refuses", "known refused item is 'refuses'")
 ev:Fire("MERCHANT_SHOW")
-local report = chat[#chat - 1] or ""
-check(report:find("tinted green") and report:find("2g 50s"), "merchant report: slots and vendor total (5 x 50s)")
-check(lastChat():find("no auction price yet"), "also reports slots without an auction price")
-
--- bag items are queried too, before the candidates
-clock = clock + 7 * 3600
-local queried = {}
-local realSearch2 = C_AuctionHouse.SearchForItemKeys
-C_AuctionHouse.SearchForItemKeys = function(keys)
-    for _, k in ipairs(keys) do queried[#queried + 1] = k.itemID end
-    realSearch2(keys)
-end
-ns.current = {}
-ev:Fire("AUCTION_HOUSE_SHOW")
-ns.Query.Start()
-runTimers()
-ev:Fire("AUCTION_HOUSE_CLOSED")
-C_AuctionHouse.SearchForItemKeys = realSearch2
-check(queried[1] == 3 and queried[2] == 2 and queried[3] == 99, "bag items first, got " .. table.concat(queried, ","))
-local n99 = 0
-for _, id in ipairs(queried) do if id == 3 then n99 = n99 + 1 end end
-check(n99 == 1, "each item queried once")
-
--- blocked actions are recorded
-ev:Fire("ADDON_ACTION_FORBIDDEN", "AHScout", "UseContainerItem()")
-check(AHScoutDB.blocked and AHScoutDB.blocked[1].func == "UseContainerItem()" and lastChat():find("blocked"), "recorded and reported when blocked")
-ev:Fire("ADDON_ACTION_FORBIDDEN", "OtherAddon", "X()")
-check(#AHScoutDB.blocked == 1, "other addons' blocks not recorded")
-
+local saved8 = bag[8]
+bag[8] = nil
+money = money + 900
+ev:Fire("BAG_UPDATE_DELAYED")
+check(ns.Vendor.Status(8) == "buys", "sold to a vendor -> learned 'buys'")
+bag[8] = saved8
+hoveredOwner = allFrames[7]
+postCall(GameTooltip, { id = 7 })
+ev:Fire("UI_ERROR_MESSAGE", 1, ERR_VENDOR_DOESNT_BUY)
+check(ns.Vendor.Status(7) == "refuses", "merchant refused while hovering it -> learned 'refuses'")
+check(lastChat():find("vendors don't buy"), "player told about the refusal")
+hoveredOwner = allFrames[1]
+postCall(GameTooltip, { id = 1 })
+ev:Fire("UI_ERROR_MESSAGE", 1, "Inventory is full.")
+check(ns.Vendor.Status(1) ~= "refuses", "other errors teach nothing")
+ev:Fire("MERCHANT_CLOSED")
+local saved1 = bag[1]
+bag[1] = nil
+money = money + 500
+ev:Fire("BAG_UPDATE_DELAYED")
+check(BagWorthDB.vendor[1] == nil, "no learning while no merchant is open")
+bag[1] = saved1
+hoveredOwner = nil
 
 ---------------------------------------------------------------------------
--- Query speed
+-- Marks on bag slots
 ---------------------------------------------------------------------------
-local realSearch3 = C_AuctionHouse.SearchForItemKeys
-local order = {}
-C_AuctionHouse.SearchForItemKeys = function(keys)
-    for _, k in ipairs(keys) do order[#order + 1] = k.itemID end
-    realSearch3(keys)
-end
-ns.cfg.batchSize = 1
-atr = {} -- no Auctionator prices in this section
--- priority: bag (3, 2, 99) -> important (5 confirmed vendor-sellable; 6, 7 near vendor price) -> rest (1, 4); capped at maxAuto
-clock = clock + 7 * 3600
+clock = clock + 60
 ns.current = {}
-ns.cfg.maxAuto = 4
-ev:Fire("AUCTION_HOUSE_SHOW")
-ns.Query.Start(true)
-runTimers()
-check(#order == 4, "automatic query stops at maxAuto=4, got " .. #order)
-check(order[1] == 3 and order[2] == 2 and order[3] == 99 and (order[4] == 5 or order[4] == 6 or order[4] == 7),
-    "bag items first, then important ones, got " .. table.concat(order, ","))
--- next automatic query skips those and moves on
-order = {}
-ns.Query.Start(true)
-runTimers()
-local again = false
-for _, id in ipairs(order) do if id == 3 or id == 2 or id == 99 or id == 5 then again = true end end
-check(#order > 0 and not again, "recently queried skipped, others get their turn")
-ev:Fire("AUCTION_HOUSE_CLOSED")
+ns.Prices.Set(1, 15, 4000); ns.Prices.Set(2, 8000, 120); ns.Prices.Set(6, 90, 7000)
+ns.Refresh()
+check(ns.Bags.Discover() == 9, "finds the 9 bag slot buttons (Blizzard and Bagnon style), skips the rest")
+ns.Bags.Paint()
+local expected = 0
+for s = 1, 9 do local a = advice(s); if a == "vendor" or a == "auction" then expected = expected + 1 end end
+check(ns.Bags.painted == expected and expected > 0, "one mark per vendor/auction slot: " .. tostring(ns.Bags.painted) .. " vs " .. expected)
+local changed = false
+for i, f in ipairs(allFrames) do local n = 0 for _ in pairs(f) do n = n + 1 end if n ~= keyCount[i] then changed = true end end
+check(not changed, "nothing written onto Blizzard's or other addons' buttons")
+ns.cfg.tint = false; ns.Bags.Paint()
+check(ns.Bags.painted == 0, "marks off -> none shown")
+ns.cfg.tint = true
+allFrames[1].hidden = true
+clock = clock + 5
+tick()
+check(ns.Bags.painted < expected, "hidden slot buttons lose their mark")
+allFrames[1].hidden = nil
 
--- throttle: polling sends even when the event never comes
-clock = clock + 7 * 3600
-ns.current = {}
-order = {}
-throttleReady = false
-ev:Fire("AUCTION_HOUSE_SHOW")
-ns.Query.Start()
-check(#order == 0, "nothing sent while throttled")
-throttleReady = true
-tick() -- no event, polling only
-check(#order == 1, "polling sends once the server allows")
-runTimers()
-ev:Fire("AUCTION_HOUSE_CLOSED")
-
--- unanswered batch: skipped, retried once at the end
-clock = clock + 7 * 3600
-ns.current = {}
-order = {}
-local silent = true
-C_AuctionHouse.SearchForItemKeys = function(keys)
-    for _, k in ipairs(keys) do order[#order + 1] = k.itemID end
-    if not silent then realSearch3(keys) end
-end
-ns.cfg.maxAuto = 2
-ev:Fire("AUCTION_HOUSE_SHOW")
-ns.Query.Start(true)
-fireTimeouts()       -- batch 1 unanswered
-silent = false
-fireTimeouts()       -- batch 2 unanswered too (silent was decided when it was sent)
-runTimers()
-check(order[1] == order[3] and order[2] == order[4], "each unanswered item retried once: " .. table.concat(order, ","))
-check(not ns.Query.IsBusy(), "done after the retries")
-check(ns.Query.stats.timeouts >= 2, "unanswered batches counted")
-ev:Fire("AUCTION_HOUSE_CLOSED")
-C_AuctionHouse.SearchForItemKeys = realSearch3
-ns.cfg.batchSize = 50
-ns.cfg.maxAuto = 150
+---------------------------------------------------------------------------
+-- Tooltip lines and merchant summary
+---------------------------------------------------------------------------
+tooltipLines = {}
+postCall(GameTooltip, { id = 2 })
+local tt = table.concat(tooltipLines, "\n")
+check(tt:find("list on the auction house") and tt:find("80s 0c") and tt:find("10 in bags"), "tooltip: advice, AH price, bag total")
+tooltipLines = {}
+postCall(GameTooltip, { id = 6 })
+check(table.concat(tooltipLines, "\n"):find("won't buy"), "tooltip: vendor won't buy")
+ns.cfg.tooltip = false
+tooltipLines = {}
+postCall(GameTooltip, { id = 2 })
+check(#tooltipLines == 0, "tooltip lines can be turned off")
+ns.cfg.tooltip = true
+local before = #chat
+ev:Fire("MERCHANT_SHOW")
+local report = table.concat(chat, "\n", before + 1)
+check(report:find("Sell to vendor:") and report:find("Worth listing"), "merchant summary in chat")
+ev:Fire("MERCHANT_CLOSED")
 
 ---------------------------------------------------------------------------
 -- Misc
 ---------------------------------------------------------------------------
-SlashCmdList.AHSCOUT("check")
-check(table.concat(chat, "\n"):find("Auctionator: available"), "/ahs check reports Auctionator available")
+ev:Fire("ADDON_ACTION_FORBIDDEN", "BagWorth", "UseContainerItem()")
+check(BagWorthDB.blocked and lastChat():find("blocked"), "blocked actions recorded and reported")
+ns.UI.Show(); ns.UI.Refresh()
+check(true, "window builds")
+check(ns.Money(12345) == "1g 23s" and ns.Money(250) == "2s 50c" and ns.Money(7) == "7c", "money format")
 local dump = ""
-for _, days in pairs(ns.Realm().items) do for _, s in pairs(days) do dump = dump .. s .. ";" end end
-check(not dump:find("[^%d,;%-]"), "saved history holds numbers only (no player data)")
-ev:Fire("SAVED_VARIABLES_TOO_LARGE", "AHScout")
-check(lastChat():find("too large"), "warns when saved data is too large")
-ns.UI.Show()
-ns.UI.Refresh()
-check(true, "window builds without errors")
-check(ns.Money(12345) == "1g 23s" and ns.Money(250) == "2s 50c" and ns.Money(7) == "7c", "money format (English)")
-
+for _, s in pairs(ns.Realm().prices) do dump = dump .. s .. ";" end
+check(not dump:find("[^%d,;%-]"), "saved prices hold numbers only")
 
 ---------------------------------------------------------------------------
--- Localization: zhCN client gets Chinese, anything else English
+-- Localization
 ---------------------------------------------------------------------------
-local function loadLocale(locale)
-    gameLocale = locale
-    local t = {}
-    assert(loadfile("Locales.lua"))("AHScout", t)
-    return t.L
-end
-local en = loadLocale("enUS")
-check(en["Query now"] == "Query now" and en["%dg %ds"] == "%dg %ds", "enUS: keys are the English text")
+local function loadLocale(locale) gameLocale = locale; local t = {}; assert(loadfile("Locales.lua"))("BagWorth", t); return t.L end
+check(loadLocale("enUS")["Check prices"] == "Check prices", "enUS: English")
 local zh = loadLocale("zhCN")
-check(zh["Query now"] == "立即查询" and zh["%dg %ds"] == "%d金%d银", "zhCN: Chinese text")
-check(zh["Some new untranslated line"] == "Some new untranslated line", "zhCN: untranslated key falls back to English")
-local tw = loadLocale("zhTW")
-check(tw["Settings"] == "设置", "zhTW uses the Chinese table too")
-local de = loadLocale("deDE")
-check(de["Settings"] == "Settings", "other languages get English")
--- every key used in the code has a Chinese translation, and every format has the same placeholders
+check(zh["Check prices"] == "立即询价" and zh["V"] == "店", "zhCN: Chinese")
+check(loadLocale("zhTW")["Settings"] == "设置", "zhTW: Chinese")
+check(loadLocale("deDE")["Settings"] == "Settings", "other languages: English")
 local keys, missing, badFormat = {}, {}, {}
-for _, file in ipairs({ "Core.lua", "Stats.lua", "Sources.lua", "Query.lua", "Deals.lua", "Bags.lua", "UI.lua" }) do
+for _, file in ipairs({ "Core.lua", "Prices.lua", "Vendor.lua", "Advice.lua", "Bags.lua", "Query.lua", "UI.lua" }) do
     local src = assert(io.open(file)):read("*a")
-    for k in src:gmatch('L%["(.-[^\\])"%]') do keys[k:gsub('\\"', '"'):gsub("\\n", "\n")] = true end
+    for k in src:gmatch('L%["(.-[^\\])"%]') do keys[(k:gsub('\\"', '"'):gsub("\\n", "\n"))] = true end
 end
-local function placeholders(str) local p = {} for f in str:gmatch("%%[%d%.]*[dfs%%]") do p[#p + 1] = f end return table.concat(p, " ") end
+local function ph(str) local p = {} for f in str:gmatch("%%[%d%.]*[dfs%%]") do p[#p + 1] = f end return table.concat(p, " ") end
 for k in pairs(keys) do
     if rawget(zh, k) == nil then missing[#missing + 1] = k
-    elseif placeholders(k) ~= placeholders(zh[k]) then badFormat[#badFormat + 1] = k end
+    elseif ph(k) ~= ph(zh[k]) then badFormat[#badFormat + 1] = k end
 end
-check(#missing == 0, "every key has a Chinese translation; missing: " .. table.concat(missing, " | "))
-check(#badFormat == 0, "translations keep the same placeholders; wrong: " .. table.concat(badFormat, " | "))
-gameLocale = "enUS"
+check(#missing == 0, "every key translated; missing: " .. table.concat(missing, " | "))
+check(#badFormat == 0, "same placeholders in translations; wrong: " .. table.concat(badFormat, " | "))
 
 print(string.format("passed %d, failed %d", passed, failed))
 os.exit(failed == 0 and 0 or 1)

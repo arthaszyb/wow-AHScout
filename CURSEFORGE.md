@@ -4,52 +4,48 @@ Text to paste into the CurseForge project pages. Everything here is in English.
 
 ## Project name
 
-AHScout
+BagWorth
 
 ## Summary (short description)
 
-Flags auction listings below vendor price or well below their recent fair price, and tints bag items better sold to a vendor. Alerts only; never buys or sells.
+Shows what everything in your bags is worth and marks what to sell to a vendor and what to list on the auction house. Never buys or sells.
 
 ## Categories
 
-- Auction & Economy (primary)
-- Bags & Inventory
+- Bags & Inventory (primary)
+- Auction & Economy
+- Tooltip
 
 ## Description
 
-**AHScout** is an auction house scout for World of Warcraft: Infinite.
+**BagWorth** answers one question for every item in your bags: vendor or auction house?
 
-**What it finds**
+**What it does**
 
-- **Below vendor**: listings whose lowest buyout is under the vendor sell price. Buy them and sell to a vendor.
-- **Below fair price**: listings at 65% or less of the item's fair price, where relisting at the fair price (minus the 5% auction cut) still earns at least 10 silver each.
-- **Bag tint**: bag items whose auction price is within 110% of the vendor price get a green overlay, so you can sell them to a vendor quickly. A chat line on opening a merchant says how many and roughly how much the vendor pays.
+- **Prices your bags at the auction house.** Every time you open the auction house, BagWorth checks the lowest buyout of each item type in your bags. Only your bags, so it takes seconds.
+- **Knows whether a vendor really buys it.** Some items show a vendor price that vendors refuse. BagWorth tells "vendor buys" from "probably" and "won't buy", and learns from your own sales.
+- **Marks your bag slots.** Green "V" = sell to a vendor. Blue "AH" = worth listing. Works with Blizzard's bags and bag addons such as Bagnon and AdiBags, without changing their UI.
+- **Tooltip lines** on every item: the advice, the vendor price, the lowest auction price and what you'd get after the 5% cut, with totals for what's in your bags.
+- **Merchant summary**: opening a merchant prints how many kinds to sell and for how much.
 
-**How it gets prices**
+**Smart about the auction house**
 
-- Reads prices from **Auctionator** if it is installed (through Auctionator's public API for other addons).
-- Queries only your sellable bag items and a bundled list of a few hundred candidate items, in small batches, with the most important items first. It never scans the whole auction house.
-- Fair price is the median of the daily lowest prices over the last 14 days. Until you have 3 days of data, bundled starter prices are used for common items.
+- Recommends the auction house only when it pays at least 10% more than the vendor after the cut (adjustable).
+- Reads Auctionator's prices too, if installed.
+- Never scans the whole auction house.
 
 **Safe by design**
 
-- Alerts only: every purchase and sale is your own click.
-- Never modifies Blizzard's UI, so it cannot get your purchases or vendor sales blocked.
-- Stores no player data (no seller names); nothing is uploaded.
-- Free and open source under the MIT license.
+- Alerts only: every sale and purchase is your own click.
+- No hooks on Blizzard or bag-addon code, so it can't get your vendor sales blocked.
+- Stores no player data; nothing is uploaded.
+- Free and open source (MIT).
 
-**Languages**
+**Languages**: English and Simplified Chinese, following the game language.
 
-English and Simplified Chinese; follows the game language automatically.
+**Commands**: `/bw` (window), `/bw scan` (check prices now), `/bw check` (price sources), `/bw reset` (forget prices).
 
-**Commands**
-
-- `/ahs`: open or close the window
-- `/ahs scan`: query prices now
-- `/ahs check`: show which price sources work and query speed
-- `/ahs reset`: clear the price history for this realm and faction
-
-Source code, issues and tests: https://github.com/arthaszyb/wow-AHScout
+Source code and tests: https://github.com/arthaszyb/wow-AHScout
 
 ## Gallery
 
@@ -57,17 +53,19 @@ Upload from `media/`:
 
 | File | Title | Description |
 |---|---|---|
-| `gallery-1-below-vendor.png` | Below vendor | Listings cheaper than the vendor pays, with the hover tooltip. Layout preview with sample data. |
-| `gallery-2-below-fair-price.png` | Below fair price | Listings well below the 14-day fair price. Layout preview with sample data. |
-| `gallery-3-settings.png` | Settings | Every threshold adjustable in the window. Layout preview with sample data. |
+| `gallery-1-bag-marks.png` | Bag marks and tooltip | Green "V" = sell to a vendor, blue "AH" = list on the auction house. Layout preview with sample data. |
+| `gallery-2-window.png` | Sell to vendor | Everything in your bags a vendor pays about as much for, with totals. Layout preview with sample data. |
+| `gallery-3-settings.png` | Settings | Margin, price age, marks, tooltips and learning. Layout preview with sample data. |
 
 Replace these with in-game screenshots when available (crop out chat and other players' names).
 
 Project avatar: `media/logo-400.png` (400x400).
 
-## Changelog for 0.6.1
+## Changelog for 1.0.0
 
-- Shorter setting labels and status text so nothing wraps or overlaps in the window.
+- New focus: the value of what's in your bags. Prices bag items when the auction house opens, marks slots
+  (vendor / auction house), adds tooltip lines and a merchant summary, and learns which items vendors buy.
+- Replaces AHScout's market scanning.
 
 ## Game version
 

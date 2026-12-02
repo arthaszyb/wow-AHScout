@@ -1,71 +1,108 @@
--- AHScout: bag tint
--- Bag items whose auction price <= vendor price x 110% (adjustable) get a green overlay: after the 5% cut,
--- the deposit and the wait, the auction house is not worth it -- just sell them to a vendor.
--- When a merchant opens, one chat line says how many slots and roughly how much the vendor pays.
--- Tint only; never sells anything. Selling is the player's own right-click.
+-- BagWorth: reading the bags, marking slots, tooltip lines
 --
--- Written so the game never blames this addon for a blocked action:
---   * no calls into Blizzard's bag UI functions, no hooks on its scripts, no fields or textures added to its buttons;
---   * the green overlay is this addon's own frame (parent UIParent), only positioned over the slot, mouse disabled;
---   * Blizzard's slot buttons are only read (visibility, position, bag and slot number).
--- So when the player right-clicks to sell, Blizzard's code touches nothing this addon changed.
+-- Marks work with Blizzard's bags and with bag addons whose slot buttons tell their bag and slot
+-- (GetBagID or GetBag, plus GetID). They never change anyone else's UI:
+--   * each mark is BagWorth's own frame (parent UIParent), placed over the slot, mouse disabled;
+--   * other frames are only read (visible?, position, bag, slot); no hooks on their scripts or functions,
+--     no fields or textures added to them. So right-click selling never runs into anything BagWorth changed.
+-- Tooltip lines use the game's tooltip post-call hook, which exists for addons to add lines.
 local ADDON, ns = ...
 local L = ns.L
 local B = {}
 ns.Bags = B
-B.marked = {}  -- ["bag:slot"] = { itemID, count, sell, ah, src }
 
 local BAGS = { 0, 1, 2, 3, 4, 5 } -- backpack, four bags, reagent bag (missing bags have 0 slots)
 
-function B.AHPrice(itemID) return ns.Sources.LastPrice(itemID) end
-
--- Item IDs in the bags that can be sold to a vendor (queried along with the candidates)
-function B.SellableItemIDs()
-    local ids, seen = {}, {}
+-- Every occupied bag slot
+function B.Slots()
+    local out = {}
     for _, bag in ipairs(BAGS) do
         for slot = 1, (C_Container.GetContainerNumSlots(bag) or 0) do
             local info = C_Container.GetContainerItemInfo(bag, slot)
-            if info and info.itemID and not info.hasNoValue and not info.isBound and not seen[info.itemID] then
-                seen[info.itemID] = true
-                ids[#ids + 1] = info.itemID
+            if info and info.itemID then
+                out[#out + 1] = { bag = bag, slot = slot, itemID = info.itemID, count = info.stackCount or 1,
+                                  bound = info.isBound, hasNoValue = info.hasNoValue, quality = info.quality }
             end
+        end
+    end
+    return out
+end
+
+-- Item types worth an auction price check (anything that can be auctioned)
+function B.ItemIDs()
+    local ids, seen = {}, {}
+    for _, s in ipairs(B.Slots()) do
+        if not s.bound and not seen[s.itemID] and not ns.cfg.ignore[s.itemID] then
+            seen[s.itemID] = true
+            ids[#ids + 1] = s.itemID
         end
     end
     return ids
 end
 
--- Work out which slots to tint
-function B.Compute()
-    local marked = {}
-    B.unpriced = 0
-    if ns.cfg.bags.enabled then
-        local ratio = ns.cfg.bags.ratio
-        for _, bag in ipairs(BAGS) do
-            for slot = 1, (C_Container.GetContainerNumSlots(bag) or 0) do
-                local info = C_Container.GetContainerItemInfo(bag, slot)
-                if info and info.itemID and not info.hasNoValue and not ns.cfg.noVendor[info.itemID] then
-                    local sell = ns.GetSellPrice(info.itemID)
-                    if sell and sell > 0 then
-                        local ah, src = B.AHPrice(info.itemID)
-                        if ah and ah <= sell * ratio then
-                            marked[bag .. ":" .. slot] = { itemID = info.itemID, count = info.stackCount or 1,
-                                                           sell = sell, ah = ah, src = src }
-                        elseif not ah and not info.isBound then
-                            B.unpriced = B.unpriced + 1
-                        end
-                    end
-                end
-            end
-        end
+---------------------------------------------------------------------------
+-- Finding slot buttons (read only)
+---------------------------------------------------------------------------
+local function bagAndSlot(f)
+    local bag
+    if type(f.GetBagID) == "function" then
+        local ok, v = pcall(f.GetBagID, f); if ok then bag = v end
+    elseif type(f.GetBag) == "function" then
+        local ok, v = pcall(f.GetBag, f); if ok then bag = v end
     end
-    B.marked = marked
-    return marked
+    if type(bag) ~= "number" or bag < 0 or bag > 5 then return nil end
+    local ok, slot = pcall(f.GetID, f)
+    if not ok or type(slot) ~= "number" or slot < 1 then return nil end
+    return bag, slot
+end
+
+local buttons, lastScan = {}, -100
+
+-- Walk all frames once and keep the visible bag slot buttons. Throttled by the caller.
+function B.Discover()
+    lastScan = GetTime()
+    local found = {}
+    local f = EnumerateFrames()
+    while f do
+        local ok, usable = pcall(function()
+            if f.IsForbidden and f:IsForbidden() then return false end
+            return f:IsVisible() and f:IsObjectType("Button")
+        end)
+        if ok and usable then
+            local bag, slot = bagAndSlot(f)
+            if bag then found[#found + 1] = { frame = f, bag = bag, slot = slot } end
+        end
+        f = EnumerateFrames(f)
+    end
+    buttons = found
+    return #found
+end
+
+local function cacheStillValid()
+    if #buttons == 0 then return false end
+    for _, b in ipairs(buttons) do
+        if not b.frame:IsVisible() then return false end
+        local bag, slot = bagAndSlot(b.frame)
+        if bag ~= b.bag or slot ~= b.slot then return false end -- slot buttons get reused by some bag addons
+    end
+    return true
 end
 
 ---------------------------------------------------------------------------
--- Green overlay: this addon's own frames
+-- Marks: BagWorth's own frames
 ---------------------------------------------------------------------------
+local COLORS = {
+    vendor  = { 0.15, 0.95, 0.3 },
+    auction = { 0.25, 0.65, 1.0 },
+}
 local pool, used = {}, 0
+
+local function edge(f, p1, p2, horizontal)
+    local t = f:CreateTexture(nil, "OVERLAY")
+    t:SetPoint(p1); t:SetPoint(p2)
+    if horizontal then t:SetHeight(2) else t:SetWidth(2) end
+    return t
+end
 
 local function acquire()
     used = used + 1
@@ -73,75 +110,151 @@ local function acquire()
     if not f then
         f = CreateFrame("Frame", nil, UIParent)
         f:EnableMouse(false)
-        local t = f:CreateTexture(nil, "OVERLAY")
-        t:SetAllPoints()
-        t:SetColorTexture(0.1, 0.95, 0.25, 0.4)
+        f.edges = {
+            edge(f, "TOPLEFT", "TOPRIGHT", true), edge(f, "BOTTOMLEFT", "BOTTOMRIGHT", true),
+            edge(f, "TOPLEFT", "BOTTOMLEFT", false), edge(f, "TOPRIGHT", "BOTTOMRIGHT", false),
+        }
+        f.badgeBg = f:CreateTexture(nil, "OVERLAY")
+        f.badgeBg:SetPoint("TOPLEFT", 1, -1)
+        f.badgeBg:SetSize(18, 11)
+        f.badge = f:CreateFontString(nil, "OVERLAY")
+        local font = _G.NumberFontNormalSmall or _G.GameFontHighlightSmall
+        if font then f.badge:SetFontObject(font) else f.badge:SetFont(STANDARD_TEXT_FONT or "Fonts\\ARKai_T.ttf", 9) end
+        f.badge:SetPoint("CENTER", f.badgeBg, "CENTER", 0, 0)
         pool[used] = f
     end
     return f
 end
 
--- Visible bag slot buttons (read only): separate bags ContainerFrame1..13, combined bag ContainerFrameCombinedBags
-local PARENTS = { "ContainerFrameCombinedBags" }
-for i = 1, 13 do PARENTS[#PARENTS + 1] = "ContainerFrame" .. i end
-
-local function eachVisibleSlot(fn)
-    for _, name in ipairs(PARENTS) do
-        local parent = _G[name]
-        if parent and parent:IsVisible() then
-            for _, child in ipairs({ parent:GetChildren() }) do
-                if child:IsVisible() and type(child.GetBagID) == "function" then
-                    local ok, bag = pcall(child.GetBagID, child)
-                    if ok and type(bag) == "number" then fn(child, bag, child:GetID()) end
-                end
-            end
-        end
-    end
-end
-
 function B.Paint()
     used = 0
-    if ns.cfg.bags.enabled and next(B.marked) then
-        eachVisibleSlot(function(button, bag, slot)
-            if B.marked[bag .. ":" .. slot] then
+    if ns.cfg.tint then
+        for _, b in ipairs(buttons) do
+            local r = ns.Advice.bySlot[b.bag .. ":" .. b.slot]
+            local c = r and COLORS[r.advice]
+            if c and b.frame:IsVisible() then
                 local f = acquire()
                 f:ClearAllPoints()
-                f:SetAllPoints(button)
-                f:SetFrameStrata(button:GetFrameStrata())
-                f:SetFrameLevel(button:GetFrameLevel() + 5)
+                f:SetAllPoints(b.frame)
+                f:SetFrameStrata(b.frame:GetFrameStrata())
+                f:SetFrameLevel(b.frame:GetFrameLevel() + 5)
+                for _, e in ipairs(f.edges) do e:SetColorTexture(c[1], c[2], c[3], 0.9) end
+                f.badgeBg:SetColorTexture(0, 0, 0, 0.6)
+                f.badge:SetText(r.advice == "vendor" and L["V"] or L["AH"])
+                f.badge:SetTextColor(c[1], c[2], c[3])
                 f:Show()
             end
-        end)
+        end
     end
     for i = used + 1, #pool do pool[i]:Hide() end
     B.painted = used
 end
 
-function B.Update()
-    B.Compute()
+-- Bags open, close, page and get rearranged by bag addons: check twice a second (cheap), and look
+-- for slot buttons again at most every 2 seconds when the known ones are gone or moved.
+local function tick()
+    if not ns.cfg.tint then return end
+    if not cacheStillValid() then
+        if GetTime() - lastScan < 2 then
+            if used > 0 then B.Paint() end
+            return
+        end
+        B.Discover()
+    end
     B.Paint()
 end
+B.Tick = tick
 
--- One chat line when a merchant opens
+---------------------------------------------------------------------------
+-- Tooltip lines
+---------------------------------------------------------------------------
+local function bagCount(itemID)
+    local r = ns.Advice.byItem[itemID]
+    return r and r.count or 0
+end
+
+function B.TooltipLines(itemID)
+    local lines = {}
+    local count = bagCount(itemID)
+    local r = ns.Advice.byItem[itemID] or ns.Advice.ForItem(itemID, 1, false, false, nil)
+    local function add(text, cr, cg, cb) lines[#lines + 1] = { text, cr or 1, cg or 1, cb or 1 } end
+    if r.advice == "vendor" then
+        add(L["BagWorth: sell to a vendor"], 0.15, 0.95, 0.3)
+    elseif r.advice == "auction" then
+        add(L["BagWorth: list on the auction house"], 0.25, 0.65, 1.0)
+    elseif r.advice == "unknown" then
+        add(L["BagWorth: no auction price yet"], 0.8, 0.8, 0.8)
+    end
+    -- vendor line
+    if r.status == "refuses" then
+        add(L["Vendor: won't buy it"], 1, 0.5, 0.25)
+    else
+        local each = r.vendorEach or 0
+        local text = string.format(L["Vendor: %s each"], ns.Money(each))
+        if count > 1 then text = text .. string.format(L[" (%d in bags: %s)"], count, ns.Money(each * count)) end
+        if r.status == "likely" then text = text .. L[", not confirmed yet"] end
+        add(text)
+    end
+    -- auction line
+    if r.bound then
+        add(L["Auction: bound, can't be listed"], 0.7, 0.7, 0.7)
+    elseif r.ahEach == nil then
+        add(L["Auction: no price yet (checked when you open the auction house)"], 0.7, 0.7, 0.7)
+    elseif r.ahEach == 0 then
+        add(string.format(L["Auction: nobody is selling it (%s)"], ns.Age(r.age)), 0.7, 0.7, 0.7)
+    else
+        local text = string.format(L["Auction: lowest %s each, you'd get %s after the cut"], ns.Money(r.ahEach), ns.Money(r.ahNet))
+        add(text)
+        local src = string.format(L["(%s, %s)"], ns.Prices.SourceLabel(r.src), ns.Age(r.age))
+        if count > 1 then src = string.format(L["%d in bags: %s "], count, ns.Money(r.ahNet * count)) .. src end
+        add(src, 0.7, 0.7, 0.7)
+    end
+    return lines
+end
+
+local function onTooltip(tooltip, itemID)
+    if not ns.cfg.tooltip or not itemID then return end
+    -- remember which bag item is under the mouse (to learn vendor refusals)
+    local owner = tooltip.GetOwner and tooltip:GetOwner()
+    if owner and bagAndSlot(owner) then ns.Vendor.hover = { itemID = itemID, t = GetTime() } end
+    for _, l in ipairs(B.TooltipLines(itemID)) do tooltip:AddLine(l[1], l[2], l[3], l[4]) end
+end
+
+local function hookTooltips()
+    local TDP = _G.TooltipDataProcessor
+    if TDP and type(TDP.AddTooltipPostCall) == "function" and Enum and Enum.TooltipDataType and Enum.TooltipDataType.Item then
+        TDP.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tooltip, data)
+            if tooltip == GameTooltip or tooltip == _G.ItemRefTooltip then onTooltip(tooltip, data and data.id) end
+        end)
+        return "postcall"
+    end
+    if GameTooltip.HasScript and GameTooltip:HasScript("OnTooltipSetItem") then
+        GameTooltip:HookScript("OnTooltipSetItem", function(tooltip)
+            local _, link = tooltip:GetItem()
+            local id = link and tonumber(link:match("item:(%d+)"))
+            onTooltip(tooltip, id)
+        end)
+        return "hookscript"
+    end
+    return nil
+end
+
+---------------------------------------------------------------------------
 function B.Report()
-    local items, total = 0, 0
-    for _, m in pairs(B.marked) do
-        items = items + 1
-        total = total + m.sell * m.count
-    end
-    if items > 0 then
-        ns.Print(string.format(L["%d bag slots have an auction price within %d%% of the vendor price (tinted green); a vendor pays about %s for all of them."],
-            items, ns.cfg.bags.ratio * 100 + 0.5, ns.Money(total)))
-    end
-    if (B.unpriced or 0) > 0 then
-        ns.Print(string.format(L["%d more bag slots have no auction price yet; AHScout queries them when the auction house opens."], B.unpriced))
+    if not ns.cfg.merchantReport then return end
+    local vSum, vN = ns.Advice.Total("vendor")
+    local aSum, aN = ns.Advice.Total("auction")
+    local _, uN = ns.Advice.Total("unknown")
+    if vN + aN + uN == 0 then return end
+    ns.Print(string.format(L["Sell to vendor: %d kinds, %s. Worth listing on the auction house: %d kinds, about %s."],
+        vN, ns.Money(vSum), aN, ns.Money(aSum)))
+    if uN > 0 then
+        ns.Print(string.format(L["%d kinds have no auction price yet; open the auction house to check them."], uN))
     end
 end
 
 function B.Init()
-    ns.On("BAG_UPDATE_DELAYED", B.Update)
-    ns.On("MERCHANT_SHOW", function() B.Update(); B.Report() end)
-    B.Update()
-    -- slots move when bags open, close or change layout: realign every 0.3 s (nearly free while bags are closed)
-    C_Timer.NewTicker(0.3, B.Paint)
+    B.tooltipHook = hookTooltips()
+    ns.On("MERCHANT_SHOW", function() ns.Refresh(); B.Discover(); B.Paint(); B.Report() end)
+    C_Timer.NewTicker(0.5, tick)
 end
