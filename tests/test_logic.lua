@@ -43,11 +43,18 @@ ERR_VENDOR_DOESNT_BUY = "That merchant doesn't buy that item."
 
 local timers, delayed, tickers = {}, {}, {}
 C_Timer = {
-    After = function(_, fn) timers[#timers + 1] = fn end,
+    After = function(d, fn) timers[#timers + 1] = { d = d or 0, fn = fn } end,
     NewTimer = function(_, fn) local h = { fn = fn }; h.Cancel = function() h.cancelled = true end; delayed[#delayed + 1] = h; return h end,
     NewTicker = function(_, fn) local h = { fn = fn }; h.Cancel = function() h.cancelled = true end; tickers[#tickers + 1] = h; return h end,
 }
-local function runTimers() local g = 0 while #timers > 0 and g < 10000 do table.remove(timers, 1)(); g = g + 1 end end
+local function runTimers()
+    local g = 0
+    while #timers > 0 and g < 10000 do
+        local t = table.remove(timers, 1)
+        if type(t) == "function" then t() else clock = clock + t.d; t.fn() end
+        g = g + 1
+    end
+end
 local function fireTimeouts() local l = delayed; delayed = {}; for _, h in ipairs(l) do if not h.cancelled then h.fn() end end end
 local function tick() for _, h in ipairs(tickers) do if not h.cancelled then h.fn() end end end
 C_Sound = { PlaySound = function() end }
@@ -63,6 +70,8 @@ local ITEMS = {
     [7]  = { name = "Rare Pattern", sell = 100 },
     [8]  = { name = "Mystery Gem", sell = 300 },
     [728] = { name = "Confirmed Vendor Item", sell = 1000 },
+    [10] = { name = "Baited Gem", sell = 300 },
+    [11] = { name = "Old Sword", sell = 400 },
 }
 C_Item = {
     GetItemInfo = function(id) local it = ITEMS[id]; if not it then return nil end
@@ -82,14 +91,22 @@ local bag = {
     [7] = { itemID = 7, stackCount = 1 },                       -- not on sale -> unknown
     [8] = { itemID = 8, stackCount = 3 },                       -- not on sale -> unknown
     [9] = { itemID = 1, stackCount = 5 },                       -- second stack of linen
+    [10] = { itemID = 10, stackCount = 2 },                     -- 2 bait units at 2s, real market 20s
+    [11] = { itemID = 11, stackCount = 1 },                     -- non-commodity auctions
 }
 C_Container = {
-    GetContainerNumSlots = function(b) return b == 0 and 9 or 0 end,
+    GetContainerNumSlots = function(b) return b == 0 and 11 or 0 end,
     GetContainerItemInfo = function(b, s) return b == 0 and bag[s] or nil end,
 }
 
 -- Auction house
 local market, browse, sent, throttleReady = {}, {}, {}, true
+local listings, itemAuctions, searched = {}, {}, {}
+local function commodityRows(id)
+    if listings[id] then return listings[id] end
+    local m = market[id]
+    return m and { { m.min, m.qty } } or {}
+end
 C_AuctionHouse = {
     MakeItemKey = function(id) return { itemID = id, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 } end,
     IsThrottledMessageSystemReady = function() return throttleReady end,
@@ -103,6 +120,26 @@ C_AuctionHouse = {
             if m then res[#res + 1] = { itemKey = k, totalQuantity = m.qty, minPrice = m.min } end
         end
         timers[#timers + 1] = function() browse = res; eventFrame:Fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED") end
+    end,
+    -- detailed search: listings[itemID] = { {unit, qty, own}, ... } (default: one tier from market);
+    -- itemAuctions[itemID] = { {buyoutPerAuction, qty, mine}, ... } for non-commodity items
+    SendSearchQuery = function(key)
+        local id = key.itemID
+        searched[#searched + 1] = id
+        timers[#timers + 1] = function()
+            if itemAuctions[id] then eventFrame:Fire("ITEM_SEARCH_RESULTS_UPDATED", key)
+            else eventFrame:Fire("COMMODITY_SEARCH_RESULTS_UPDATED", id) end
+        end
+    end,
+    GetNumCommoditySearchResults = function(id) return #commodityRows(id) end,
+    GetCommoditySearchResultInfo = function(id, i)
+        local r = commodityRows(id)[i]
+        return r and { itemID = id, unitPrice = r[1], quantity = r[2], numOwnerItems = r[3] or 0 }
+    end,
+    GetNumItemSearchResults = function(key) return #(itemAuctions[key.itemID] or {}) end,
+    GetItemSearchResultInfo = function(key, i)
+        local r = itemAuctions[key.itemID][i]
+        return r and { itemKey = key, buyoutAmount = r[1], quantity = r[2], containsOwnerItem = r[3] or false }
     end,
     HasFullBrowseResults = function() return true end,
     RequestMoreBrowseResults = function() end,
@@ -177,14 +214,18 @@ check(advice(1) == "unknown" and advice(7) == "unknown", "tradeable items withou
 ---------------------------------------------------------------------------
 -- Opening the auction house prices the bags
 ---------------------------------------------------------------------------
-market = { [1] = { min = 15, qty = 4000 }, [2] = { min = 8000, qty = 120 }, [6] = { min = 90, qty = 7000 } }
+market = { [1] = { min = 15, qty = 4000 }, [2] = { min = 8000, qty = 120 }, [6] = { min = 90, qty = 7000 },
+           [10] = { min = 200, qty = 52 }, [11] = { min = 1500, qty = 3 } }
+listings[10] = { { 200, 2 }, { 2000, 50 } }
+listings[1] = { { 15, 4000 } }
+itemAuctions[11] = { { 3000, 2 }, { 1500, 1, true }, { 4800, 3 } } -- 1500/unit; the 1500 single is my own
 ev:Fire("AUCTION_HOUSE_SHOW")
 ns.Query.Start()
 runTimers()
 local q = {}
 for _, batch in ipairs(sent) do for _, id in ipairs(batch) do q[#q + 1] = id end end
 table.sort(q)
-check(table.concat(q, ",") == "1,2,3,5,6,7,8", "checks only auctionable item types in the bags, once each: " .. table.concat(q, ","))
+check(table.concat(q, ",") == "1,2,3,5,6,7,8,10,11", "checks only auctionable item types in the bags, once each: " .. table.concat(q, ","))
 check(advice(1) == "vendor", "AH 15c, net 14.25c <= vendor 13c x 1.10 -> vendor")
 check(advice(9) == "vendor", "second stack gets the same advice")
 check(advice(2) == "auction", "AH 80s far above vendor 1s50c -> auction")
@@ -198,6 +239,27 @@ ns.cfg.ratio = 1.0; ns.Refresh()
 check(advice(1) == "auction", "no margin required: 14.25c > 13c -> auction")
 ns.cfg.ratio = 1.10; ns.Refresh()
 ev:Fire("AUCTION_HOUSE_CLOSED")
+
+---------------------------------------------------------------------------
+-- Going rate: a few cheap bait units can't send an item to the vendor
+---------------------------------------------------------------------------
+check(#searched > 0, "listings read after the quick check")
+local first = searched[1]
+check(ns.Advice.byItem[first] and true, "listing read-out started")
+local gem = ns.Advice.byItem[10]
+check(gem and gem.isRate and gem.ahEach == 2000 and advice(10) == "auction",
+    "bait: 2 units at 2s ignored, going rate 20s -> auction (was vendor on the lowest price)")
+check(gem and gem.lowest == 200 and gem.bait == 2, "tooltip can say how many cheap units were ignored")
+local sword = ns.Advice.byItem[11]
+check(sword and sword.isRate and sword.ahEach == 1600, "non-commodity auctions: per-auction buyout / quantity, own auction left out, 3-unit depth -> 16s")
+local rate = ns.Prices.GoingRate({ { 100, 1 }, { 500, 1 }, { 900, 100 } }, 1)
+check(rate == 900, "GoingRate: 3-unit minimum depth skips two single cheap units")
+rate = ns.Prices.GoingRate({ { 100, 50 }, { 900, 100 } }, 1)
+check(rate == 100, "GoingRate: a deep cheap tier is real supply, not bait")
+rate = ns.Prices.GoingRate({ { 100, 2 }, { 300, 3 }, { 900, 100 } }, 20)
+check(rate == 900, "GoingRate: selling 20 means competing down to the 20th unit")
+local vendorFirst = searched[1] == 10 or searched[1] == 1
+check(vendorFirst, "items the lowest price sends to a vendor get their listings read first")
 
 ---------------------------------------------------------------------------
 -- Saved prices, age limit, Auctionator
@@ -320,6 +382,26 @@ clock = clock + 5
 tick()
 check(ns.Bags.painted < expected, "hidden slot buttons lose their mark")
 allFrames[1].hidden = nil
+
+-- AdiBags (.bag/.slot) and ElvUI (.bagID/.slotID) buttons, and the icon check
+bag[2].iconFileID = 111
+bag[6].iconFileID = 222
+local adi = { bag = 0, slot = 2, icon = { GetTexture = function() return 111 end } }
+local elv = { bagID = 0, slotID = 6, icon = { GetTexture = function() return 999 end } } -- shows another item
+for _, f in ipairs({ adi, elv }) do
+    f.IsVisible = function() return true end
+    f.IsObjectType = function(_, t) return t == "Button" end
+    f.GetID = function() return 0 end
+    f.GetFrameStrata = function() return "MEDIUM" end
+    f.GetFrameLevel = function() return 1 end
+    allFrames[#allFrames + 1] = f
+end
+check(ns.Bags.Discover() == 11, "AdiBags-style and ElvUI-style buttons found too")
+check(ns.Bags.ShowsSlot(adi, 0, 2), "icon matches the bag slot -> marked")
+check(not ns.Bags.ShowsSlot(elv, 0, 6), "icon shows another item (offline/other view) -> not marked")
+table.remove(allFrames); table.remove(allFrames)
+bag[2].iconFileID, bag[6].iconFileID = nil, nil
+ns.Bags.Discover()
 
 ---------------------------------------------------------------------------
 -- Tooltip lines and merchant summary

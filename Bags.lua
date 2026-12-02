@@ -1,10 +1,21 @@
 -- BagWorth: reading the bags, marking slots, tooltip lines
 --
--- Marks work with Blizzard's bags and with bag addons whose slot buttons tell their bag and slot
--- (GetBagID or GetBag, plus GetID). They never change anyone else's UI:
+-- Marks work with Blizzard's bags and with the common bag addons, found by how their slot buttons tell
+-- their bag and slot:
+--   GetBagID() + GetID()     Blizzard bags, BetterBags, Baganator (live bags)
+--   GetBag() + GetID()       Bagnon, Combuctor, Bagnonium (Wildpants family)
+--   .bag + .slot             AdiBags
+--   .bagID + .slotID         ElvUI, cargBags layouts
+--   .BagID + .SlotID         other layouts that use that spelling
+-- Before marking, the icon a button shows is compared with the item really in that bag slot, so offline
+-- or other-character views, bank tabs and reused buttons are never marked wrongly. Bag addons that use
+-- their own bag numbering (ArkInventory) fail that check and simply get no marks; tooltips still work.
+--
+-- No conflict with anyone else's UI:
 --   * each mark is BagWorth's own frame (parent UIParent), placed over the slot, mouse disabled;
---   * other frames are only read (visible?, position, bag, slot); no hooks on their scripts or functions,
---     no fields or textures added to them. So right-click selling never runs into anything BagWorth changed.
+--   * other frames are only read; no hooks on their scripts or functions, no fields or textures added;
+--   * the default mark is a small tag in the top-right corner, clear of quality borders, item counts,
+--     junk coins and item-level text that Blizzard and bag addons draw; a full colored border is optional.
 -- Tooltip lines use the game's tooltip post-call hook, which exists for addons to add lines.
 local ADDON, ns = ...
 local L = ns.L
@@ -43,18 +54,54 @@ end
 ---------------------------------------------------------------------------
 -- Finding slot buttons (read only)
 ---------------------------------------------------------------------------
+local function num(v) return type(v) == "number" and v or nil end
+
 local function bagAndSlot(f)
-    local bag
+    local bag, slot
     if type(f.GetBagID) == "function" then
-        local ok, v = pcall(f.GetBagID, f); if ok then bag = v end
+        local ok, v = pcall(f.GetBagID, f); if ok then bag = num(v) end
     elseif type(f.GetBag) == "function" then
-        local ok, v = pcall(f.GetBag, f); if ok then bag = v end
+        local ok, v = pcall(f.GetBag, f); if ok then bag = num(v) end
     end
-    if type(bag) ~= "number" or bag < 0 or bag > 5 then return nil end
-    local ok, slot = pcall(f.GetID, f)
-    if not ok or type(slot) ~= "number" or slot < 1 then return nil end
+    if bag then
+        local ok, v = pcall(f.GetID, f); if ok then slot = num(v) end
+    else
+        -- field conventions; rawget so nothing is triggered on frames with metatables
+        bag = num(rawget(f, "bag")) or num(rawget(f, "bagID")) or num(rawget(f, "BagID"))
+        slot = num(rawget(f, "slot")) or num(rawget(f, "slotID")) or num(rawget(f, "SlotID"))
+    end
+    if not bag or bag < 0 or bag > 5 or not slot or slot < 1 then return nil end
     return bag, slot
 end
+
+-- The icon a slot button shows, when it can be read
+local ICON_KEYS = { "icon", "Icon", "IconTexture", "iconTexture" }
+local function shownIcon(f)
+    local tex
+    for _, k in ipairs(ICON_KEYS) do
+        local t = rawget(f, k)
+        if type(t) == "table" and type(t.GetTexture) == "function" then tex = t; break end
+    end
+    if not tex and type(f.GetName) == "function" then
+        local ok, name = pcall(f.GetName, f)
+        local t = ok and name and _G[name .. "IconTexture"]
+        if type(t) == "table" and type(t.GetTexture) == "function" then tex = t end
+    end
+    if not tex then return nil end
+    local ok, v = pcall(tex.GetTexture, tex)
+    return ok and v or nil
+end
+
+-- Does the button really show what is in that bag slot? (unknown icon -> trust the bag/slot)
+local function showsSlot(f, bag, slot)
+    local icon = shownIcon(f)
+    if icon == nil then return true end
+    local info = C_Container.GetContainerItemInfo(bag, slot)
+    if not info then return false end
+    if type(icon) == "number" and type(info.iconFileID) == "number" then return icon == info.iconFileID end
+    return true -- a texture path can't be compared with a file ID; trust the bag/slot
+end
+B.ShowsSlot = showsSlot
 
 local buttons, lastScan = {}, -100
 
@@ -115,7 +162,7 @@ local function acquire()
             edge(f, "TOPLEFT", "BOTTOMLEFT", false), edge(f, "TOPRIGHT", "BOTTOMRIGHT", false),
         }
         f.badgeBg = f:CreateTexture(nil, "OVERLAY")
-        f.badgeBg:SetPoint("TOPLEFT", 1, -1)
+        f.badgeBg:SetPoint("TOPRIGHT", -1, -1)
         f.badgeBg:SetSize(18, 11)
         f.badge = f:CreateFontString(nil, "OVERLAY")
         local font = _G.NumberFontNormalSmall or _G.GameFontHighlightSmall
@@ -132,13 +179,14 @@ function B.Paint()
         for _, b in ipairs(buttons) do
             local r = ns.Advice.bySlot[b.bag .. ":" .. b.slot]
             local c = r and COLORS[r.advice]
-            if c and b.frame:IsVisible() then
+            if c and b.frame:IsVisible() and showsSlot(b.frame, b.bag, b.slot) then
                 local f = acquire()
                 f:ClearAllPoints()
                 f:SetAllPoints(b.frame)
                 f:SetFrameStrata(b.frame:GetFrameStrata())
                 f:SetFrameLevel(b.frame:GetFrameLevel() + 5)
-                for _, e in ipairs(f.edges) do e:SetColorTexture(c[1], c[2], c[3], 0.9) end
+                local border = ns.cfg.border
+                for _, e in ipairs(f.edges) do e:SetColorTexture(c[1], c[2], c[3], 0.9); e:SetShown(border) end
                 f.badgeBg:SetColorTexture(0, 0, 0, 0.6)
                 f.badge:SetText(r.advice == "vendor" and L["V"] or L["AH"])
                 f.badge:SetTextColor(c[1], c[2], c[3])
@@ -202,9 +250,15 @@ function B.TooltipLines(itemID)
         add(L["Auction: no price yet (checked when you open the auction house)"], 0.7, 0.7, 0.7)
     elseif r.ahEach == 0 then
         add(string.format(L["Auction: nobody is selling it (%s)"], ns.Age(r.age)), 0.7, 0.7, 0.7)
+    elseif r.isRate then
+        add(string.format(L["Auction: going rate %s each, you'd get %s after the cut"], ns.Money(r.ahEach), ns.Money(r.ahNet)))
+        if r.lowest and r.lowest < r.ahEach and (r.bait or 0) > 0 then
+            add(string.format(L["(lowest %s, but only %d cheap units; ignored)"], ns.Money(r.lowest), r.bait), 0.7, 0.7, 0.7)
+        end
     else
         local text = string.format(L["Auction: lowest %s each, you'd get %s after the cut"], ns.Money(r.ahEach), ns.Money(r.ahNet))
         add(text)
+        add(L["(lowest price only; listings are read at the auction house)"], 0.7, 0.7, 0.7)
         local src = string.format(L["(%s, %s)"], ns.Prices.SourceLabel(r.src), ns.Age(r.age))
         if count > 1 then src = string.format(L["%d in bags: %s "], count, ns.Money(r.ahNet * count)) .. src end
         add(src, 0.7, 0.7, 0.7)

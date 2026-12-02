@@ -22,10 +22,10 @@ Shows what everything in your bags is worth and marks what to sell to a vendor a
 
 **What it does**
 
-- **Prices your bags at the auction house.** Every time you open the auction house, BagWorth checks the lowest buyout of each item type in your bags. Only your bags, so it takes seconds.
+- **Prices your bags at the auction house.** Every time you open the auction house, BagWorth checks each item type in your bags and reads the listings for a **going rate**, so a few cheap bait listings can't trick it into telling you to vendor something valuable.
 - **Knows whether a vendor really buys it.** Some items show a vendor price that vendors refuse. BagWorth tells "vendor buys" from "probably" and "won't buy", and learns from your own sales.
-- **Marks your bag slots.** Green "V" = sell to a vendor. Blue "AH" = worth listing. Works with Blizzard's bags and bag addons such as Bagnon and AdiBags, without changing their UI.
-- **Tooltip lines** on every item: the advice, the vendor price, the lowest auction price and what you'd get after the 5% cut, with totals for what's in your bags.
+- **Marks your bag slots.** A corner tag: green "V" = sell to a vendor, blue "AH" = worth listing. Works with Blizzard's bags, Bagnon, AdiBags, ElvUI, BetterBags and Baganator, without changing their UI, and checks each slot's icon so offline or bank views are never marked wrongly.
+- **Tooltip lines** on every item: the advice, the vendor price, the going rate and what you'd get after the 5% cut, with totals for what's in your bags.
 - **Merchant summary**: opening a merchant prints how many kinds to sell and for how much.
 
 **Smart about the auction house**
@@ -60,6 +60,12 @@ Upload from `media/`:
 Replace these with in-game screenshots when available (crop out chat and other players' names).
 
 Project avatar: `media/logo-400.png` (400x400).
+
+## Changelog for 1.1.0
+
+- Going rate instead of the lowest buyout: reads the listings and ignores a few cheap bait units.
+- Bag addon support: Bagnon, AdiBags, ElvUI, BetterBags, Baganator; icon check before marking.
+- Default mark is a corner tag (border optional), clear of quality borders and counts.
 
 ## Changelog for 1.0.0
 

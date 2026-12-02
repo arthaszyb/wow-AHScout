@@ -3,7 +3,7 @@
 -- anything, never buys, sells or posts.
 local ADDON, ns = ...
 local L = ns.L
-ns.VERSION = "1.0.0"
+ns.VERSION = "1.1.0"
 
 local DEFAULTS = {
     autoQuery = true,       -- query bag item prices when the auction house opens
@@ -11,6 +11,7 @@ local DEFAULTS = {
     maxAgeDays = 3,         -- auction prices older than this are treated as unknown
     ratio = 1.10,           -- recommend the auction house only if its net (after the 5% cut) beats vendor x ratio
     tint = true,            -- mark bag slots
+    border = false,         -- also draw a colored border (off: just a corner tag, clear of quality borders)
     tooltip = true,         -- add a BagWorth line to item tooltips
     merchantReport = true,  -- one chat line when a merchant opens
     learnVendor = true,     -- learn which items vendors buy or refuse from your own sales

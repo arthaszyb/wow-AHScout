@@ -15,7 +15,7 @@ local TABS = {
     { key = "unknown",  label = L["No price yet"] },
     { key = "settings", label = L["Settings"] },
 }
-local COLS = { { L["Item"], 200 }, { L["Count"], 50 }, { L["Vendor each"], 90 }, { L["AH each"], 90 }, { L["Worth"], 90 }, { L["Price from"], 90 } }
+local COLS = { { L["Item"], 200 }, { L["Count"], 50 }, { L["Vendor each"], 90 }, { L["AH rate"], 90 }, { L["Worth"], 90 }, { L["Price from"], 90 } }
 local frame, rows, statusText, current, offset = nil, {}, nil, "vendor", 0
 local settingRows = {}
 
@@ -131,7 +131,9 @@ local function refreshList()
             c[1]:SetText(ns.ItemName(x.itemID))
             c[2]:SetText(x.count)
             c[3]:SetText(x.status == "refuses" and ("|cffff8040" .. L["won't buy"] .. "|r") or ns.Money(x.vendorEach))
-            c[4]:SetText(x.ahEach and x.ahEach > 0 and ns.Money(x.ahEach) or (x.ahEach == 0 and L["none listed"] or "?"))
+            local ah = x.ahEach and x.ahEach > 0 and ns.Money(x.ahEach) or (x.ahEach == 0 and L["none listed"] or "?")
+            if x.ahEach and x.ahEach > 0 and not x.isRate then ah = ah .. "*" end -- lowest price only
+            c[4]:SetText(ah)
             c[5]:SetText("|cff40ff40" .. ns.Money(x.total) .. "|r")
             c[6]:SetText(x.age and ns.Age(x.age) or "")
             row:Show()
@@ -148,6 +150,7 @@ end
 local function pct(v) return string.format("%d%%", v * 100 + 0.5) end
 local SETTINGS = {
     { label = L["Mark bag slots"], toggle = true, get = function(c) return c.tint end, set = function(c, v) c.tint = v end },
+    { label = L["Colored border around marked slots"], toggle = true, get = function(c) return c.border end, set = function(c, v) c.border = v end },
     { label = L["Add BagWorth lines to item tooltips"], toggle = true, get = function(c) return c.tooltip end, set = function(c, v) c.tooltip = v end },
     { label = L["AH is worth it when its net beats vendor by"], get = function(c) return c.ratio end,
       set = function(c, v) c.ratio = v end, step = 0.05, min = 1.0, max = 2.0, fmt = function(v) return "+" .. pct(v - 1) end },
