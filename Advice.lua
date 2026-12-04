@@ -1,12 +1,11 @@
 -- BagWorth: sell to a vendor, or list on the auction house?
 -- For every bag slot:
---   vendor   the vendor pays at least about as much: auction net (going rate minus the 5% cut) <= vendor x ratio,
+--   vendor   the vendor pays at least about as much: auction net (price minus the 5% cut) <= vendor x ratio,
 --            or the item can't be auctioned (bound) but a vendor buys it, or it is junk with no auction price
---   auction  the auction house pays clearly more (or vendors refuse it and someone is selling it)
---   unknown  no auction price yet, or nobody is selling it
---   none     nothing to do: vendors refuse it and it can't be auctioned or nobody sells it, or you hid it
--- The auction price is the going rate when known (see Prices.GoingRate), otherwise the lowest buyout;
--- r.isRate tells which.
+--   auction  the auction house pays clearly more (or vendors refuse it and it has an auction price)
+--   unknown  never priced, or never seen on sale
+--   none     nothing to do: vendors refuse it and it can't be auctioned, or you hid it
+-- The auction price is the last one known (Prices.lua keeps it until a newer one comes in).
 local ADDON, ns = ...
 local A = {}
 ns.Advice = A
@@ -24,9 +23,8 @@ function A.ForItem(itemID, count, bound, hasNoValue, quality)
         r.advice = vendorEach > 0 and "vendor" or "none"
         return r
     end
-    local ah, qty, src, age, isRate, lowest, bait = ns.Prices.Get(itemID)
-    r.ahEach, r.ahQty, r.src, r.age = ah, qty, src, age
-    r.isRate, r.lowest, r.bait = isRate, lowest, bait
+    local ah, kind, age, none = ns.Prices.Get(itemID)
+    r.ahEach, r.kind, r.age, r.none = ah, kind, age, none
     if ah == nil or ah == 0 then
         if vendorEach > 0 and quality == 0 then
             r.advice = "vendor"            -- junk: always the vendor's
@@ -51,22 +49,17 @@ local function byValue(a, b) return (a.total or 0) > (b.total or 0) end
 function A.Compute()
     local bySlot, byItem = {}, {}
     for _, s in ipairs(ns.Bags.Slots()) do
-        local r = A.ForItem(s.itemID, s.count, s.bound, s.hasNoValue, s.quality)
-        bySlot[s.bag .. ":" .. s.slot] = r
         local t = byItem[s.itemID]
         if not t then
-            t = {}
-            for k, v in pairs(r) do t[k] = v end
-            t.count = 0
+            t = A.ForItem(s.itemID, 0, s.bound, s.hasNoValue, s.quality)
             byItem[s.itemID] = t
         end
         t.count = t.count + s.count
+        bySlot[s.bag .. ":" .. s.slot] = t
     end
     local lists = { vendor = {}, auction = {}, unknown = {} }
     for _, t in pairs(byItem) do
-        if t.advice == "vendor" then
-            t.total = t.vendorEach * t.count
-        elseif t.advice == "auction" then
+        if t.advice == "auction" then
             t.total = t.ahNet * t.count
         else
             t.total = (t.vendorEach or 0) * t.count

@@ -101,7 +101,7 @@ C_Container = {
 
 -- Auction house
 local market, browse, sent, throttleReady = {}, {}, {}, true
-local listings, itemAuctions, searched = {}, {}, {}
+local listings, itemAuctions, searched, replicate = {}, {}, {}, {}
 local function commodityRows(id)
     if listings[id] then return listings[id] end
     local m = market[id]
@@ -142,6 +142,11 @@ C_AuctionHouse = {
         return r and { itemKey = key, buyoutAmount = r[1], quantity = r[2], containsOwnerItem = r[3] or false }
     end,
     HasFullBrowseResults = function() return true end,
+    HasFullCommoditySearchResults = function() return true end,
+    HasFullItemSearchResults = function() return true end,
+    GetNumReplicateItems = function() return #replicate end,
+    GetReplicateItemInfo = function(i) local r = replicate[i]
+        return "x", 1, r[2], 1, true, 1, "", 0, 0, r[3], 0, nil, nil, nil, nil, 0, r[1], true end,
     RequestMoreBrowseResults = function() end,
     GetBrowseResults = function() return browse end,
 }
@@ -183,6 +188,7 @@ end
 local tooltipLines, postCall, hoveredOwner = {}, nil, nil
 GameTooltip = newStub()
 rawset(GameTooltip, "AddLine", function(_, text) tooltipLines[#tooltipLines + 1] = text end)
+rawset(GameTooltip, "AddDoubleLine", function(_, l, r) tooltipLines[#tooltipLines + 1] = l .. ": " .. r end)
 rawset(GameTooltip, "GetOwner", function() return hoveredOwner end)
 TooltipDataProcessor = { AddTooltipPostCall = function(_, fn) postCall = fn end }
 Enum = { TooltipDataType = { Item = 0 }, AuctionHouseSortOrder = { Price = 0 } }
@@ -231,6 +237,7 @@ check(advice(9) == "vendor", "second stack gets the same advice")
 check(advice(2) == "auction", "AH 80s far above vendor 1s50c -> auction")
 check(advice(6) == "auction", "vendors refuse Blinding Powder -> auction even at 90c")
 check(advice(7) == "unknown" and advice(8) == "unknown", "nobody selling -> unknown")
+check(ns.Bags.painted ~= nil, "marks drawn")
 check(advice(5) == "none", "no sell price and nobody selling it -> none")
 local linen = ns.Advice.byItem[1]
 check(linen.count == 25 and linen.total == 13 * 25, "linen total covers both stacks at vendor price")
@@ -247,50 +254,102 @@ check(#searched > 0, "listings read after the quick check")
 local first = searched[1]
 check(ns.Advice.byItem[first] and true, "listing read-out started")
 local gem = ns.Advice.byItem[10]
-check(gem and gem.isRate and gem.ahEach == 2000 and advice(10) == "auction",
+check(gem and gem.kind == ns.Prices.RATE and gem.ahEach == 2000 and advice(10) == "auction",
     "bait: 2 units at 2s ignored, going rate 20s -> auction (was vendor on the lowest price)")
-check(gem and gem.lowest == 200 and gem.bait == 2, "tooltip can say how many cheap units were ignored")
 local sword = ns.Advice.byItem[11]
-check(sword and sword.isRate and sword.ahEach == 1600, "non-commodity auctions: per-auction buyout / quantity, own auction left out, 3-unit depth -> 16s")
+check(sword and sword.ahEach == 1500 and advice(11) == "auction", "lowest price already says auction house: listings not read (bait can't flip it)")
+local searchedSword = false
+for _, id in ipairs(searched) do if id == 11 then searchedSword = true end end
+check(not searchedSword, "only vendor-advised items get the slow listing search")
 local rate = ns.Prices.GoingRate({ { 100, 1 }, { 500, 1 }, { 900, 100 } }, 1)
 check(rate == 900, "GoingRate: 3-unit minimum depth skips two single cheap units")
 rate = ns.Prices.GoingRate({ { 100, 50 }, { 900, 100 } }, 1)
 check(rate == 100, "GoingRate: a deep cheap tier is real supply, not bait")
 rate = ns.Prices.GoingRate({ { 100, 2 }, { 300, 3 }, { 900, 100 } }, 20)
 check(rate == 900, "GoingRate: selling 20 means competing down to the 20th unit")
-local vendorFirst = searched[1] == 10 or searched[1] == 1
-check(vendorFirst, "items the lowest price sends to a vendor get their listings read first")
+check(#searched == 2, "listings read only for the 2 items the lowest price sends to a vendor: " .. #searched)
 
 ---------------------------------------------------------------------------
--- Saved prices, age limit, Auctionator
+-- Cache: prices stay after leaving the auction house, and are only replaced by newer ones
 ---------------------------------------------------------------------------
-ns.current = {}
 clock = clock + 3600
 ns.Refresh()
-local _, _, src = ns.Prices.Get(2)
-check(advice(2) == "auction" and src == "saved", "an hour-old saved price is still used")
-clock = clock + 4 * 86400
+check(advice(2) == "auction" and ns.Advice.byItem[2].ahEach == 8000, "an hour after leaving the AH the price is still there")
+clock = clock + 10 * 86400
 ns.Refresh()
-check(advice(2) == "unknown", "prices older than 3 days are dropped")
-atr[2] = { price = 7000, age = 0 }
+check(advice(2) == "auction", "ten days later: last known price still used")
+tooltipLines = {}
+postCall(GameTooltip, { id = 2 })
+check(table.concat(tooltipLines, "\n"):find("10 d ago"), "an old price shows its age")
+local raw = BagWorthDB.realms["TestRealm-Alliance"].prices
+check(raw[2] and ns.Prices.Decode("15,4000,1000000,0").price == 15 and ns.Prices.Decode("15,4000,1000000,0").kind == ns.Prices.LOWEST,
+    "1.1.x saved format still read")
+check(ns.Prices.Decode("0,0,1000000,0").price == 0 and ns.Prices.Decode("200,52,1000000,2000").price == 2000, "1.1.x none / going rate read")
+-- an empty or incomplete answer never wipes a price
+ev:Fire("AUCTION_HOUSE_SHOW")
+C_AuctionHouse.HasFullCommoditySearchResults = function() return false end
+listings[2] = {}
+ev:Fire("COMMODITY_SEARCH_RESULTS_UPDATED", 2)
 ns.Refresh()
-local p, _, src2 = ns.Prices.Get(2)
-check(p == 7000 and src2 == "Auctionator" and advice(2) == "auction", "Auctionator's price of today fills in")
-atr[2] = { price = 7000, age = 5 }
+check(ns.Advice.byItem[2].ahEach == 8000 and not ns.Advice.byItem[2].none, "incomplete empty answer: price kept")
+C_AuctionHouse.HasFullCommoditySearchResults = function() return true end
+ev:Fire("COMMODITY_SEARCH_RESULTS_UPDATED", 2)
 ns.Refresh()
-check(ns.Prices.Get(2) == nil, "Auctionator price older than 3 days ignored")
+check(ns.Advice.byItem[2].ahEach == 8000 and ns.Advice.byItem[2].none and advice(2) == "auction",
+    "nobody selling now: last price kept, still worth listing")
+listings[2] = nil
+-- results of other searches (the player's, another addon's) are read too
+browse = { { itemKey = { itemID = 2 }, minPrice = 9000, totalQuantity = 5 }, { itemKey = { itemID = 999 }, minPrice = 1, totalQuantity = 1 } }
+ev:Fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+check(ns.Prices.Get(2) == 9000, "someone else's search: bag item price picked up")
+check(raw[999] == nil, "items not in the bags are not stored")
+listings[2] = { { 7000, 3 }, { 8500, 40 } }
+ev:Fire("COMMODITY_SEARCH_RESULTS_UPDATED", 2)
+check(ns.Prices.Get(2) == 8500, "someone else's item search: going rate picked up")
+browse = { { itemKey = { itemID = 2 }, minPrice = 7000, totalQuantity = 43 } }
+ev:Fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+check(ns.Prices.Get(2) == 8500, "a lower lowest price (bait) doesn't replace a fresh going rate")
+listings[2] = nil
+-- another addon's full scan
+replicate = { { 2, 10, 85000 }, { 2, 20, 160000 }, { 7, 1, 5000 }, { 4242, 1, 99 } }
+ev:Fire("REPLICATE_ITEM_LIST_UPDATE")
+fireTimeouts(); runTimers()
+check(ns.Prices.Get(7) == 5000 and ns.Prices.Get(2) == 8000, "full scan by another addon: bag prices read from it")
+check(ns.Prices.Get(8) == 0, "full scan: bag item missing from it = nobody selling")
+check(raw[4242] == nil, "full scan: other items not stored")
+replicate = {}
+ev:Fire("AUCTION_HOUSE_CLOSED")
+ev:Fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+-- Auctionator
+atr[3] = { price = 4000, age = 1 }
+ns.Refresh()
+check(ns.Prices.Get(3) == 4000 and select(2, ns.Prices.Get(3)) == ns.Prices.AUCTIONATOR, "Auctionator fills in what we never priced")
+atr[3] = nil
+ns.Refresh()
+check(ns.Prices.Get(3) == 4000, "Auctionator's price stays in the cache")
+atr[2] = { price = 100, age = 0 }
+check(ns.Prices.Get(2) == 8000, "Auctionator's day-old lowest doesn't replace our fresh check")
+atr[2] = nil
+ns.Refresh()
 
 ---------------------------------------------------------------------------
 -- Automatic check, throttle, timeouts, foreign results
 ---------------------------------------------------------------------------
 sent = {}
-atr[2] = { price = 7000, age = 0 }
 ns.cfg.autoQuery = true
 ev:Fire("AUCTION_HOUSE_SHOW")
 runTimers()
 local auto = {}
 for _, batch in ipairs(sent) do for _, id in ipairs(batch) do auto[id] = true end end
-check(auto[1] and not auto[2], "automatic check skips what Auctionator priced today")
+check(not auto[1] and not auto[7], "automatic check skips items a full scan priced seconds ago")
+ev:Fire("AUCTION_HOUSE_CLOSED")
+clock = clock + 20 * 60
+sent = {}
+ev:Fire("AUCTION_HOUSE_SHOW")
+runTimers()
+auto = {}
+for _, batch in ipairs(sent) do for _, id in ipairs(batch) do auto[id] = true end end
+check(auto[1] and auto[7], "20 minutes later the automatic check runs again")
 sent = {}
 ns.Query.Start(true)
 runTimers()
@@ -323,7 +382,11 @@ clock = clock + 3600
 ns.Query.Start()
 browse = { { itemKey = { itemID = 999 }, minPrice = 1, totalQuantity = 1 } }
 ev:Fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
-check(ns.Query.IsBusy(), "someone else's search results are ignored")
+check(ns.Query.IsBusy(), "someone else's search results don't end our batch")
+local before7 = raw[7]
+browse = { { itemKey = { itemID = 1 }, minPrice = 16, totalQuantity = 9 }, { itemKey = { itemID = 999 }, minPrice = 1, totalQuantity = 1 } }
+ev:Fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+check(raw[7] == before7, "mixed with someone else's results: missing items are not marked 'nobody selling'")
 ev:Fire("AUCTION_HOUSE_CLOSED")
 check(not ns.Query.IsBusy(), "closing the auction house stops the check")
 C_AuctionHouse.SearchForItemKeys = realSearch
@@ -363,8 +426,7 @@ hoveredOwner = nil
 -- Marks on bag slots
 ---------------------------------------------------------------------------
 clock = clock + 60
-ns.current = {}
-ns.Prices.Set(1, 15, 4000); ns.Prices.Set(2, 8000, 120); ns.Prices.Set(6, 90, 7000)
+ns.Prices.Record(1, 15, ns.Prices.RATE); ns.Prices.Record(2, 8000, ns.Prices.RATE); ns.Prices.Record(6, 90, ns.Prices.RATE)
 ns.Refresh()
 check(ns.Bags.Discover() == 9, "finds the 9 bag slot buttons (Blizzard and Bagnon style), skips the rest")
 ns.Bags.Paint()
@@ -409,10 +471,11 @@ ns.Bags.Discover()
 tooltipLines = {}
 postCall(GameTooltip, { id = 2 })
 local tt = table.concat(tooltipLines, "\n")
-check(tt:find("list on the auction house") and tt:find("80s 0c") and tt:find("10 in bags"), "tooltip: advice, AH price, bag total")
+check(#tooltipLines == 3 and tt:find("Vendor: 1s 50c") and tt:find("Auction: 80s 0c") and tt:find("Sell to: auction house"),
+    "tooltip: exactly vendor price, auction price, where to sell: " .. tt)
 tooltipLines = {}
 postCall(GameTooltip, { id = 6 })
-check(table.concat(tooltipLines, "\n"):find("won't buy"), "tooltip: vendor won't buy")
+check(table.concat(tooltipLines, "\n"):find("Vendor: won't buy"), "tooltip: vendor won't buy")
 ns.cfg.tooltip = false
 tooltipLines = {}
 postCall(GameTooltip, { id = 2 })
@@ -442,7 +505,7 @@ check(not dump:find("[^%d,;%-]"), "saved prices hold numbers only")
 local function loadLocale(locale) gameLocale = locale; local t = {}; assert(loadfile("Locales.lua"))("BagWorth", t); return t.L end
 check(loadLocale("enUS")["Check prices"] == "Check prices", "enUS: English")
 local zh = loadLocale("zhCN")
-check(zh["Check prices"] == "立即询价" and zh["V"] == "店", "zhCN: Chinese")
+check(zh["Check prices"] == "立即询价" and zh["NPC"] == "卖店", "zhCN: Chinese")
 check(loadLocale("zhTW")["Settings"] == "设置", "zhTW: Chinese")
 check(loadLocale("deDE")["Settings"] == "Settings", "other languages: English")
 local keys, missing, badFormat = {}, {}, {}

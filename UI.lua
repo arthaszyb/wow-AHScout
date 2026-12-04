@@ -15,7 +15,7 @@ local TABS = {
     { key = "unknown",  label = L["No price yet"] },
     { key = "settings", label = L["Settings"] },
 }
-local COLS = { { L["Item"], 200 }, { L["Count"], 50 }, { L["Vendor each"], 90 }, { L["AH rate"], 90 }, { L["Worth"], 90 }, { L["Price from"], 90 } }
+local COLS = { { L["Item"], 200 }, { L["Count"], 50 }, { L["Vendor each"], 90 }, { L["AH price"], 90 }, { L["Worth"], 90 }, { L["Price from"], 90 } }
 local frame, rows, statusText, current, offset = nil, {}, nil, "vendor", 0
 local settingRows = {}
 
@@ -132,7 +132,6 @@ local function refreshList()
             c[2]:SetText(x.count)
             c[3]:SetText(x.status == "refuses" and ("|cffff8040" .. L["won't buy"] .. "|r") or ns.Money(x.vendorEach))
             local ah = x.ahEach and x.ahEach > 0 and ns.Money(x.ahEach) or (x.ahEach == 0 and L["none listed"] or "?")
-            if x.ahEach and x.ahEach > 0 and not x.isRate then ah = ah .. "*" end -- lowest price only
             c[4]:SetText(ah)
             c[5]:SetText("|cff40ff40" .. ns.Money(x.total) .. "|r")
             c[6]:SetText(x.age and ns.Age(x.age) or "")
@@ -149,15 +148,12 @@ end
 ---------------------------------------------------------------------------
 local function pct(v) return string.format("%d%%", v * 100 + 0.5) end
 local SETTINGS = {
-    { label = L["Mark bag slots"], toggle = true, get = function(c) return c.tint end, set = function(c, v) c.tint = v end },
-    { label = L["Colored border around marked slots"], toggle = true, get = function(c) return c.border end, set = function(c, v) c.border = v end },
+    { label = L["Color bag slots"], toggle = true, get = function(c) return c.tint end, set = function(c, v) c.tint = v end },
     { label = L["Add BagWorth lines to item tooltips"], toggle = true, get = function(c) return c.tooltip end, set = function(c, v) c.tooltip = v end },
     { label = L["AH is worth it when its net beats vendor by"], get = function(c) return c.ratio end,
       set = function(c, v) c.ratio = v end, step = 0.05, min = 1.0, max = 2.0, fmt = function(v) return "+" .. pct(v - 1) end },
     { label = L["Check prices when the auction house opens"], toggle = true, get = function(c) return c.autoQuery end, set = function(c, v) c.autoQuery = v end },
     { label = L["Read Auctionator prices"], toggle = true, get = function(c) return c.useAuctionator end, set = function(c, v) c.useAuctionator = v end },
-    { label = L["Forget auction prices older than"], get = function(c) return c.maxAgeDays end,
-      set = function(c, v) c.maxAgeDays = v end, step = 1, min = 1, max = 14, fmt = function(v) return string.format(L["%d days"], v) end },
     { label = L["Learn what vendors buy from my sales"], toggle = true, get = function(c) return c.learnVendor end, set = function(c, v) c.learnVendor = v end },
     { label = L["Summary in chat when a merchant opens"], toggle = true, get = function(c) return c.merchantReport end, set = function(c, v) c.merchantReport = v end },
 }

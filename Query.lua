@@ -1,29 +1,195 @@
--- BagWorth: auction price check for what is in your bags
--- Runs when the auction house opens (and from the "Check prices" button). Only item types in your bags
--- that can be auctioned are checked -- a few dozen, so it takes seconds, never a whole-house scan.
--- C_AuctionHouse.SearchForItemKeys in batches of 50 gives each item's lowest buyout and quantity on sale.
---   * marks update after every batch;
---   * skipped: items checked in the last 30 minutes (5 for a manual check); on automatic checks also items
---     Auctionator priced today;
---   * while the server throttles, readiness is polled every 0.25 s (the ready event alone can be missed);
---     a batch without an answer for 8 s is skipped and retried once at the end.
--- Then the listings of each item on sale are read one item at a time (C_AuctionHouse.SendSearchQuery,
--- at most 90 a minute, under the documented 100) to get the going rate instead of the lowest buyout:
--- items the quick check would send to a vendor first (a few cheap bait units can only make an item look
--- cheaper), then the rest by value.
+-- BagWorth: auction prices for what is in your bags
+--
+-- Two ways in, both only while the auction house is open:
+--
+-- 1. Reading what passes by. Every search result the client receives is read for items in your bags (or
+--    already in the cache), whoever asked for it: BagWorth, you, or another addon. That includes another
+--    addon's full scan (ReplicateItems), read in slices so the game doesn't stall. While another addon
+--    scans, BagWorth gets your bag prices from that scan instead of waiting behind it.
+--
+-- 2. BagWorth's own check, started when the auction house opens:
+--    * quick check: C_AuctionHouse.SearchForItemKeys for your bag items in batches of 50 gives the lowest
+--      buyout of each; bag marks update after every batch;
+--    * then the listings (C_AuctionHouse.SendSearchQuery, at most 90 a minute, documented limit 100) of
+--      only the items whose advice a few cheap bait units could have flipped: those the lowest price
+--      sends to a vendor. Lowest prices that already say "auction house" can't be bait-flipped.
+--    * skipped: items checked in the last 15 minutes (2 for a manual check);
+--    * while the server throttles, readiness is polled every 0.25 s; a batch without an answer for 8 s is
+--      retried once at the end.
 local ADDON, ns = ...
 local L = ns.L
+local P = ns.Prices
 local Q = {}
 ns.Query = Q
 
 local PRICE_SORT = { { sortOrder = (Enum and Enum.AuctionHouseSortOrder and Enum.AuctionHouseSortOrder.Price) or 0, reverseSort = false } }
 local BATCH_TIMEOUT, THROTTLE_POLL = 8, 0.25
-local AUTO_FRESH, MANUAL_FRESH = 30 * 60, 5 * 60
+local AUTO_FRESH, MANUAL_FRESH = 15 * 60, 2 * 60
+local LISTING_GAP, LISTING_TIMEOUT = 0.67, 6
+local SCAN_SLICE, SCAN_SETTLE = 2000, 2
 
-local run, waiting, timeoutTimer, pollTimer
-Q.stats = { batches = 0, items = 0, batchTime = 0, timeouts = 0, throttleWait = 0 }
+Q.stats = { batches = 0, items = 0, batchTime = 0, timeouts = 0, throttleWait = 0, harvested = 0, scans = 0 }
 
 local function status(text) if ns.UI.SetStatus then ns.UI.SetStatus(text) end end
+
+-- Bag item set, rebuilt on demand
+local bagSet
+local function wanted(id)
+    if not bagSet then
+        bagSet = {}
+        for _, i in ipairs(ns.Bags.ItemIDs()) do bagSet[i] = true end
+    end
+    return P.Wanted(id, bagSet)
+end
+function Q.BagsChanged() bagSet = nil end
+
+-- Redraw at most twice a second while results stream in
+local redrawPending = false
+local function redraw()
+    if redrawPending then return end
+    redrawPending = true
+    C_Timer.After(0.5, function() redrawPending = false; ns.Refresh() end)
+end
+
+---------------------------------------------------------------------------
+-- 1. Reading what passes by
+---------------------------------------------------------------------------
+local listingDone -- set by the listing phase: called when results for an item were read
+
+local function harvestBrowse()
+    local results = C_AuctionHouse.GetBrowseResults() or {}
+    local changed = 0
+    for _, r in ipairs(results) do
+        local id = r.itemKey and r.itemKey.itemID
+        if id and r.minPrice and r.minPrice > 0 and wanted(id) then
+            if P.Record(id, r.minPrice, P.LOWEST) then changed = changed + 1 end
+        end
+    end
+    if changed > 0 then Q.stats.harvested = Q.stats.harvested + changed; redraw() end
+    return results
+end
+
+local function myCount(id)
+    local r = ns.Advice.byItem[id]
+    return r and r.count or 1
+end
+
+local function harvestCommodity(itemID)
+    if not wanted(itemID) then return end
+    local listings = {}
+    for i = 1, (C_AuctionHouse.GetNumCommoditySearchResults(itemID) or 0) do
+        local info = C_AuctionHouse.GetCommoditySearchResultInfo(itemID, i)
+        if info and info.unitPrice and info.unitPrice > 0 then
+            local q = (info.quantity or 0) - (info.numOwnerItems or 0) -- leave out your own listings
+            if q > 0 then listings[#listings + 1] = { info.unitPrice, q } end
+        end
+    end
+    local rate = P.GoingRate(listings, myCount(itemID))
+    if rate then
+        P.Record(itemID, rate, P.RATE)
+        Q.stats.harvested = Q.stats.harvested + 1
+    elseif C_AuctionHouse.HasFullCommoditySearchResults(itemID) then
+        P.RecordNone(itemID)
+    end
+    redraw()
+    if listingDone then listingDone(itemID) end
+end
+
+-- Item (non-commodity) auctions: buyoutAmount is per auction in some clients and per unit in others.
+-- Take whichever reading is closer to the price we already know.
+local function harvestItem(itemKey)
+    local itemID = itemKey and itemKey.itemID
+    if not itemID or not wanted(itemID) then return end
+    local rows = {}
+    for i = 1, (C_AuctionHouse.GetNumItemSearchResults(itemKey) or 0) do
+        local info = C_AuctionHouse.GetItemSearchResultInfo(itemKey, i)
+        if info and info.buyoutAmount and info.buyoutAmount > 0 and not info.containsOwnerItem then
+            rows[#rows + 1] = { info.buyoutAmount, math.max(1, info.quantity or 1) }
+        end
+    end
+    local perAuction, perUnit, minA, minU = {}, {}, nil, nil
+    for _, r in ipairs(rows) do
+        local a = r[1] / r[2]
+        perAuction[#perAuction + 1] = { a, r[2] }
+        perUnit[#perUnit + 1] = { r[1], r[2] }
+        minA = minA and math.min(minA, a) or a
+        minU = minU and math.min(minU, r[1]) or r[1]
+    end
+    local known = P.Get(itemID)
+    local useUnit = minU and known and known > 0 and math.abs(minU - known) < math.abs(minA - known)
+    local rate = P.GoingRate(useUnit and perUnit or perAuction, myCount(itemID))
+    if rate then
+        P.Record(itemID, math.floor(rate + 0.5), P.RATE)
+        Q.stats.harvested = Q.stats.harvested + 1
+    elseif C_AuctionHouse.HasFullItemSearchResults(itemKey) then
+        P.RecordNone(itemID)
+    end
+    redraw()
+    if listingDone then listingDone(itemID) end
+end
+
+-- Someone ran a full scan: read it in slices once the list stops changing
+local scanTimer, scanJob
+local function readScanSlice()
+    local job = scanJob
+    if not job then return end
+    local last = math.min(job.pos + SCAN_SLICE - 1, job.n)
+    for i = job.pos, last do
+        local _, _, count, _, _, _, _, _, _, buyout, _, _, _, _, _, _, itemID = C_AuctionHouse.GetReplicateItemInfo(i)
+        if itemID and buyout and buyout > 0 and wanted(itemID) then
+            count = math.max(1, count or 1)
+            local l = job.items[itemID]
+            if not l then l = {}; job.items[itemID] = l end
+            l[#l + 1] = { buyout / count, count }
+        end
+    end
+    job.pos = last + 1
+    if job.pos <= job.n then C_Timer.After(0, readScanSlice) return end
+    scanJob = nil
+    local n = 0
+    for id, l in pairs(job.items) do
+        local rate = P.GoingRate(l, myCount(id))
+        if rate and P.Record(id, math.floor(rate + 0.5), P.SCAN) then n = n + 1 end
+    end
+    for id in pairs(bagSet or {}) do if not job.items[id] then P.RecordNone(id) end end
+    Q.stats.scans = Q.stats.scans + 1
+    Q.stats.harvested = Q.stats.harvested + n
+    status(string.format(L["Read %d bag prices from a full scan."], n))
+    ns.Refresh()
+end
+
+local function onReplicate()
+    if scanTimer then scanTimer:Cancel() end
+    scanTimer = C_Timer.NewTimer(SCAN_SETTLE, function()
+        scanTimer = nil
+        local n = C_AuctionHouse.GetNumReplicateItems() or 0
+        if n == 0 then return end
+        scanJob = { pos = 1, n = n, items = {} }
+        readScanSlice()
+    end)
+end
+
+local listening = false
+function Q.Listen(on)
+    if on == listening then return end
+    listening = on
+    local f = on and ns.On or ns.Off
+    f("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED", harvestBrowse)
+    f("AUCTION_HOUSE_BROWSE_RESULTS_ADDED", harvestBrowse)
+    f("COMMODITY_SEARCH_RESULTS_UPDATED", harvestCommodity)
+    f("ITEM_SEARCH_RESULTS_UPDATED", harvestItem)
+    f("REPLICATE_ITEM_LIST_UPDATE", onReplicate)
+    if not on then
+        if scanTimer then scanTimer:Cancel(); scanTimer = nil end
+        scanJob = nil
+    end
+end
+
+---------------------------------------------------------------------------
+-- 2. BagWorth's own check: quick check
+---------------------------------------------------------------------------
+local run, waiting, timeoutTimer, pollTimer
+
 function Q.IsBusy() return run ~= nil or Q.ListingsBusy() end
 
 local function cancelTimers()
@@ -31,7 +197,7 @@ local function cancelTimers()
     if pollTimer then pollTimer:Cancel(); pollTimer = nil end
 end
 
-local readResults, onFailure, onReady
+local readResults, onFailure, onReady, sendBatch
 
 local function cleanup()
     run, waiting = nil, nil
@@ -44,10 +210,8 @@ end
 
 function Q.Stop()
     if run then cleanup(); status(L["Auction house closed; price check stopped."]) end
-    if Q.StopListings then Q.StopListings() end
+    Q.StopListings()
 end
-
-local sendBatch
 
 local function finish()
     local r = run
@@ -76,6 +240,9 @@ local function afterBatch()
     end
 end
 
+-- Our batch's answer. Prices were already recorded by harvestBrowse (registered first).
+-- Items of the batch missing from the answer are recorded as "nobody selling" only when every row
+-- belongs to the batch; results mixed with someone else's search prove nothing.
 readResults = function()
     if not waiting then return end
     if not C_AuctionHouse.HasFullBrowseResults() then
@@ -83,24 +250,20 @@ readResults = function()
         return
     end
     local results = C_AuctionHouse.GetBrowseResults() or {}
-    local seen = {}
+    local seen, foreign = {}, false
     for _, r in ipairs(results) do
         local id = r.itemKey and r.itemKey.itemID
-        if id and waiting.ids[id] and r.minPrice and r.minPrice > 0 then
-            local s = seen[id]
-            if not s then s = { min = r.minPrice, qty = 0 }; seen[id] = s end
-            if r.minPrice < s.min then s.min = r.minPrice end -- gear variants come as separate rows
-            s.qty = s.qty + (r.totalQuantity or 0)
-        end
+        if id and waiting.ids[id] then seen[id] = true else foreign = true end
     end
-    -- none of ours, but something else: another addon's or the player's own search; keep waiting
-    if not next(seen) and results[1] then return end
+    if foreign and not next(seen) then return end -- someone else's search; keep waiting
     for id in pairs(waiting.ids) do
         if seen[id] then
-            ns.Prices.Set(id, seen[id].min, seen[id].qty)
             run.found = run.found + 1
+        elseif foreign then
+            run.retry = run.retry or {}
+            run.retry[#run.retry + 1] = id
         else
-            ns.Prices.Set(id, nil)
+            P.RecordNone(id)
         end
     end
     local st = Q.stats
@@ -160,22 +323,24 @@ end
 
 onReady = function() if run and not waiting then sendBatch() end end
 
+-- Items not checked recently; never-priced ones first
 function Q.BuildQueue(manual)
-    local queue = {}
     local fresh = manual and MANUAL_FRESH or AUTO_FRESH
+    local never, stale = {}, {}
     for _, id in ipairs(ns.Bags.ItemIDs()) do
-        local _, _, src, age = ns.Prices.Get(id)
-        local skip = age and age < fresh and (src == "query" or src == "saved")
-        if not manual and src == "Auctionator" and age == 0 then skip = true end
-        if not skip then queue[#queue + 1] = id end
+        local ago = P.CheckedAgo(id)
+        if not ago then never[#never + 1] = id
+        elseif ago >= fresh then stale[#stale + 1] = id end
     end
-    return queue
+    for _, id in ipairs(stale) do never[#never + 1] = id end
+    return never
 end
 
 -- auto = true: started when the auction house opens; silent when there is nothing to check
 function Q.Start(auto)
     if run then if not auto then ns.Print(L["A price check is already running."]) end return end
     if not ns.ahOpen then ns.Print(L["Open the auction house first."]) return end
+    Q.BagsChanged()
     local queue = Q.BuildQueue(not auto)
     if #queue == 0 then
         if not auto then ns.Print(L["Every item in your bags was checked a moment ago."]) end
@@ -191,41 +356,24 @@ function Q.Start(auto)
     sendBatch()
 end
 
-
 ---------------------------------------------------------------------------
--- Listings: going rate per item, one item at a time
+-- 2b. Listings of the items bait could have sent to a vendor, one at a time
 ---------------------------------------------------------------------------
-local LISTING_GAP, LISTING_TIMEOUT = 0.67, 6     -- at most 90 searches a minute (documented limit: 100)
 local lrun, lwait, lTimer, lastSearch = nil, nil, nil, -100
 
 function Q.ListingsBusy() return lrun ~= nil end
 
-local onCommodity, onItem
 local function lcleanup()
-    lrun, lwait = nil, nil
+    lrun, lwait, listingDone = nil, nil, nil
     if lTimer then lTimer:Cancel(); lTimer = nil end
-    ns.Off("COMMODITY_SEARCH_RESULTS_UPDATED", onCommodity)
-    ns.Off("ITEM_SEARCH_RESULTS_UPDATED", onItem)
 end
 function Q.StopListings() if lrun then lcleanup() end end
 
 local nextListing
 
-local function doneOne(id, listings)
+local function advance()
     if lTimer then lTimer:Cancel(); lTimer = nil end
     lwait = nil
-    if listings then
-        local r = ns.Advice.byItem[id]
-        local rate, below = ns.Prices.GoingRate(listings, r and r.count or 1)
-        local min, qty = nil, 0
-        for _, l in ipairs(listings) do
-            if not min or l[1] < min then min = l[1] end
-            qty = qty + l[2]
-        end
-        if rate then ns.Prices.SetRate(id, rate, min, qty, below) else ns.Prices.Set(id, nil) end
-        lrun.read = lrun.read + 1
-        ns.Refresh()
-    end
     if lrun.pos > #lrun.queue then
         local n = lrun.read
         lcleanup()
@@ -237,44 +385,6 @@ local function doneOne(id, listings)
     end
 end
 
-onCommodity = function(itemID)
-    if not lwait or lwait.id ~= itemID then return end
-    local listings = {}
-    for i = 1, (C_AuctionHouse.GetNumCommoditySearchResults(itemID) or 0) do
-        local info = C_AuctionHouse.GetCommoditySearchResultInfo(itemID, i)
-        if info and info.unitPrice and info.unitPrice > 0 then
-            local q = (info.quantity or 0) - (info.numOwnerItems or 0) -- leave out your own listings
-            if q > 0 then listings[#listings + 1] = { info.unitPrice, q } end
-        end
-    end
-    doneOne(itemID, listings)
-end
-
--- Item (non-commodity) auctions: buyoutAmount is per auction in some clients and per unit in others.
--- Take whichever reading matches the lowest unit price the quick check saw.
-onItem = function(itemKey)
-    if not lwait or not itemKey or lwait.id ~= itemKey.itemID then return end
-    local rows = {}
-    for i = 1, (C_AuctionHouse.GetNumItemSearchResults(itemKey) or 0) do
-        local info = C_AuctionHouse.GetItemSearchResultInfo(itemKey, i)
-        if info and info.buyoutAmount and info.buyoutAmount > 0 and not info.containsOwnerItem then
-            rows[#rows + 1] = { info.buyoutAmount, math.max(1, info.quantity or 1) }
-        end
-    end
-    local perAuction, perUnit = {}, {}
-    local minA, minU
-    for _, r in ipairs(rows) do
-        local a = r[1] / r[2]
-        perAuction[#perAuction + 1] = { a, r[2] }
-        perUnit[#perUnit + 1] = { r[1], r[2] }
-        minA = minA and math.min(minA, a) or a
-        minU = minU and math.min(minU, r[1]) or r[1]
-    end
-    local seen = lwait.min or minA
-    local useUnit = minU and seen and math.abs(minU - seen) < math.abs((minA or 0) - seen)
-    doneOne(lwait.id, useUnit and perUnit or perAuction)
-end
-
 nextListing = function()
     if not lrun or lwait then return end
     if not ns.ahOpen then Q.StopListings() return end
@@ -283,31 +393,30 @@ nextListing = function()
         C_Timer.After(math.max(wait, THROTTLE_POLL), nextListing)
         return
     end
-    local entry = lrun.queue[lrun.pos]
+    local id = lrun.queue[lrun.pos]
     lrun.pos = lrun.pos + 1
-    lwait = { id = entry.id, min = entry.min }
+    lwait = id
     lastSearch = GetTime()
-    C_AuctionHouse.SendSearchQuery(C_AuctionHouse.MakeItemKey(entry.id), PRICE_SORT, false)
+    C_AuctionHouse.SendSearchQuery(C_AuctionHouse.MakeItemKey(id), PRICE_SORT, false)
     lTimer = C_Timer.NewTimer(LISTING_TIMEOUT, function()
         lTimer = nil
-        if lwait then doneOne(lwait.id, nil) end -- no answer: keep the quick-check price
+        if lwait then advance() end -- no answer: keep the price we have
     end)
 end
 
--- Which items get their listings read: on sale, no going rate yet (or a manual check), vendor-advised first
+-- Items a lowest price (not a going rate) sends to a vendor; most valuable first
 function Q.ListingQueue(manual)
-    local vendorFirst, rest = {}, {}
+    local list = {}
     for id, r in pairs(ns.Advice.byItem) do
-        if r.ahEach and r.ahEach > 0 and not r.bound and (manual or not r.isRate) then
-            local e = { id = id, min = r.lowest or r.ahEach, value = (r.ahEach or 0) * (r.count or 1) }
-            if r.advice == "vendor" then vendorFirst[#vendorFirst + 1] = e else rest[#rest + 1] = e end
+        if r.advice == "vendor" and r.ahEach and r.ahEach > 0 and not r.bound
+            and (manual or (r.kind ~= P.RATE and r.kind ~= P.SCAN)) then
+            list[#list + 1] = { id = id, value = r.ahEach * (r.count or 1) }
         end
     end
-    local byValue = function(a, b) return a.value > b.value end
-    table.sort(vendorFirst, byValue)
-    table.sort(rest, byValue)
-    for _, e in ipairs(rest) do vendorFirst[#vendorFirst + 1] = e end
-    return vendorFirst
+    table.sort(list, function(a, b) return a.value > b.value end)
+    local ids = {}
+    for i, e in ipairs(list) do ids[i] = e.id end
+    return ids
 end
 
 function Q.StartListings(manual)
@@ -316,15 +425,16 @@ function Q.StartListings(manual)
     local queue = Q.ListingQueue(manual)
     if #queue == 0 then return end
     lrun = { queue = queue, pos = 1, read = 0 }
-    ns.On("COMMODITY_SEARCH_RESULTS_UPDATED", onCommodity)
-    ns.On("ITEM_SEARCH_RESULTS_UPDATED", onItem)
+    listingDone = function(id)
+        if lrun and lwait == id then lrun.read = lrun.read + 1; advance() end
+    end
     nextListing()
 end
 
 function Q.StatsText()
     local st = Q.stats
-    if st.batches == 0 and st.timeouts == 0 then return L["no checks yet this session."] end
-    return string.format(L["%d batches, %d items; %.1f s per batch, %d unanswered, %.0f s waiting for the server."],
+    if st.batches == 0 and st.timeouts == 0 and st.harvested == 0 then return L["no checks yet this session."] end
+    return string.format(L["%d batches, %d items; %.1f s per batch, %d unanswered, %.0f s waiting for the server; %d prices read from other searches, %d full scans."],
         st.batches + st.timeouts, st.items, st.batches > 0 and st.batchTime / st.batches or 0,
-        st.timeouts, st.throttleWait)
+        st.timeouts, st.throttleWait, st.harvested, st.scans)
 end

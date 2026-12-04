@@ -22,10 +22,11 @@ Shows what everything in your bags is worth and marks what to sell to a vendor a
 
 **What it does**
 
-- **Prices your bags at the auction house.** Every time you open the auction house, BagWorth checks each item type in your bags and reads the listings for a **going rate**, so a few cheap bait listings can't trick it into telling you to vendor something valuable.
+- **Keeps every price it learns**, per realm and faction: still there after you leave the auction house, log out or reload.
+- **Prices your bags at the auction house, fast.** A quick check of your bag items when the auction house opens, plus every result that passes through the client: your searches, other addons' searches, other addons' full scans. Listings are read for a **going rate** where a few cheap bait listings could have sent something valuable to the vendor.
 - **Knows whether a vendor really buys it.** Some items show a vendor price that vendors refuse. BagWorth tells "vendor buys" from "probably" and "won't buy", and learns from your own sales.
-- **Marks your bag slots.** A corner tag: green "V" = sell to a vendor, blue "AH" = worth listing. Works with Blizzard's bags, Bagnon, AdiBags, ElvUI, BetterBags and Baganator, without changing their UI, and checks each slot's icon so offline or bank views are never marked wrongly.
-- **Tooltip lines** on every item: the advice, the vendor price, the going rate and what you'd get after the 5% cut, with totals for what's in your bags.
+- **Colors your bag slots.** Green "NPC" = sell to a vendor, blue "AH" = list it. Readable at a glance. Works with Blizzard's bags, Bagnon, AdiBags, ElvUI, BetterBags and Baganator, without changing their UI, and checks each slot's icon so offline or bank views are never marked wrongly.
+- **Three tooltip lines**: vendor price (or "won't buy"), auction price, where to sell.
 - **Merchant summary**: opening a merchant prints how many kinds to sell and for how much.
 
 **Smart about the auction house**
@@ -60,6 +61,14 @@ Upload from `media/`:
 Replace these with in-game screenshots when available (crop out chat and other players' names).
 
 Project avatar: `media/logo-400.png` (400x400).
+
+## Changelog for 1.2.0
+
+- Price cache: prices stay after leaving the auction house and are only replaced by newer ones; an empty or incomplete answer no longer wipes a known price.
+- Reads every auction result the client receives (your searches, other addons' searches and full scans) for your bag items.
+- Listings read only where bait could flip the advice, so the check finishes much sooner.
+- Bag slots are tinted and labeled ("NPC" / "AH") instead of a small corner tag.
+- Tooltip cut to three lines: vendor price, auction price, where to sell.
 
 ## Changelog for 1.1.0
 

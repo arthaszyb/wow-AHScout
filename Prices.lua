@@ -1,14 +1,21 @@
--- BagWorth: auction prices
--- Each price is either the going rate (read from the individual listings, robust against bait listings)
--- or only the lowest buyout (quick check, saved older checks, Auctionator). Sources, freshest first:
---   1. our own query this session (Query.lua);
---   2. our saved price from an earlier query (kept per realm and faction, with its time);
---   3. Auctionator's price through Auctionator.API.v1, the API it offers to other addons.
--- Prices older than maxAgeDays count as unknown.
+-- BagWorth: auction price cache
+-- One saved record per item and auction house (realm + faction). It survives leaving the auction house,
+-- logging out and reloading; a record is only ever replaced by a newer price, never wiped by an empty
+-- or doubtful answer. Where prices come from:
+--   RATE      going rate read from the individual listings (robust against a few cheap bait units)
+--   LOWEST    lowest buyout from a quick check, or from any search result seen at the auction house
+--             (our own, the player's or another addon's)
+--   SCAN      going rate from a full auction house scan someone else started (ReplicateItems)
+--   AUCTIONATOR  Auctionator's price, copied in when it is newer than ours
+-- "Nobody is selling it" is kept as a separate time stamp; the last known price stays.
 local ADDON, ns = ...
 local L = ns.L
 local P = {}
 ns.Prices = P
+
+P.RATE, P.LOWEST, P.SCAN, P.AUCTIONATOR = 1, 2, 3, 4
+local KEEP_RATE = 3600            -- a going rate younger than this is not replaced by a lower lowest-buyout
+local PRUNE_AFTER = 30 * 86400    -- records older than this are dropped at login
 
 local function auctionatorAPI()
     local A = _G.Auctionator
@@ -18,36 +25,51 @@ local function auctionatorAPI()
 end
 P.AuctionatorAPI = auctionatorAPI
 
--- Saved format: "lowest buyout per unit,quantity on sale,time,going rate"
--- (quantity -1 when unknown; lowest 0 = none on sale; going rate 0 = not read yet)
-local function encode(min, qty, t, rate) return string.format("%d,%d,%d,%d", min, qty or -1, t, rate or 0) end
+-- Saved format "price,time,kind,noneTime" (numbers only; price 0 = never seen on sale)
+local function encode(r) return string.format("%d,%d,%d,%d", r.price, r.t, r.kind, r.noneT or 0) end
 local function decode(s)
-    local min, qty, t, rate = s:match("^(%d+),(%-?%d+),(%d+),?(%d*)$")
-    if not min then return nil end
-    rate = tonumber(rate)
-    return tonumber(min), tonumber(qty), tonumber(t), (rate and rate > 0) and rate or nil
-end
-P.Encode, P.Decode = encode, decode
-
--- Record a quick-check price (min = nil when nothing is on sale)
-function P.Set(itemID, min, qty)
-    local now = time()
-    if min then
-        ns.current[itemID] = { min = min, qty = qty, t = now }
-    else
-        ns.current[itemID] = { none = true, t = now }
+    local a, b, c, d = s:match("^(%d+),(%-?%d+),(%d+),(%d*)$")
+    if not a then return nil end
+    a, b, c, d = tonumber(a), tonumber(b), tonumber(c), tonumber(d)
+    if c >= 1 and c <= 4 then -- old records have a time stamp in the third field
+        return { price = a, t = b, kind = c, noneT = (d and d > 0) and d or nil }
     end
-    ns.Realm().prices[itemID] = encode(min or 0, min and qty or 0, now)
+    -- 1.1.x format "lowest,quantity,time,goingRate"
+    local lowest, t, rate = a, c, d
+    if rate and rate > 0 then return { price = rate, t = t, kind = P.RATE } end
+    if lowest > 0 then return { price = lowest, t = t, kind = P.LOWEST } end
+    return { price = 0, t = t, kind = P.LOWEST, noneT = t }
+end
+P.Decode = decode
+
+local function store() return ns.Realm().prices end
+local function read(itemID) local s = store()[itemID]; return s and decode(s) end
+local function write(itemID, r) store()[itemID] = encode(r) end
+
+-- Record a price seen now (or at time t). Returns true when the record changed.
+function P.Record(itemID, price, kind, t)
+    if not price or price <= 0 then return false end
+    t = t or time()
+    local old = read(itemID)
+    if old and old.price > 0 then
+        if t < old.t then return false end
+        -- a lower lowest-buyout can be bait: keep a recent going rate
+        if (kind == P.LOWEST or kind == P.AUCTIONATOR) and (old.kind == P.RATE or old.kind == P.SCAN)
+            and t - old.t < KEEP_RATE and price <= old.price then
+            old.t = t
+            write(itemID, old)
+            return false
+        end
+    end
+    write(itemID, { price = price, t = t, kind = kind, noneT = (old and old.noneT and old.noneT > t) and old.noneT or nil })
+    return true
 end
 
--- Record the going rate read from the individual listings (Query.lua, see P.GoingRate)
-function P.SetRate(itemID, rate, min, qty, baitUnits)
-    local now = time()
-    local cur = ns.current[itemID] or {}
-    cur.min, cur.qty, cur.t, cur.none = min or cur.min, qty or cur.qty, now, nil
-    cur.rate, cur.bait = rate, baitUnits
-    ns.current[itemID] = cur
-    ns.Realm().prices[itemID] = encode(cur.min or 0, cur.qty, now, rate)
+-- A complete answer said nobody is selling it. The last known price is kept.
+function P.RecordNone(itemID)
+    local r = read(itemID) or { price = 0, t = time(), kind = P.LOWEST }
+    r.noneT = time()
+    write(itemID, r)
 end
 
 -- Going rate: the unit price you would have to beat to sell your stack, read from the listings.
@@ -72,57 +94,51 @@ function P.GoingRate(listings, myCount)
     end
 end
 
-local function auctionatorPrice(itemID)
+-- Copy Auctionator's price in when it is newer than what we have
+local function pullAuctionator(itemID)
     local v1 = ns.cfg.useAuctionator and auctionatorAPI()
-    if not v1 then return nil end
+    if not v1 then return end
     local ok, price = pcall(v1.GetAuctionPriceByItemID, ADDON, itemID)
-    if not (ok and type(price) == "number" and price > 0) then return nil end
-    local age = 0
+    if not (ok and type(price) == "number" and price > 0) then return end
+    local days = 0
     if type(v1.GetAuctionAgeByItemID) == "function" then
         local ok2, a = pcall(v1.GetAuctionAgeByItemID, ADDON, itemID)
-        if ok2 and type(a) == "number" then age = a end
+        if ok2 and type(a) == "number" then days = a end
     end
-    return price, age
+    -- Auctionator counts whole days; "today" is placed 12 hours back so our own fresher checks win
+    P.Record(itemID, price, P.AUCTIONATOR, time() - days * 86400 - 43200)
 end
 
--- Returns: price per unit (nil = unknown, 0 = nobody is selling it), quantity on sale, source,
--- seconds since seen, and whether the price is a going rate (true) or only the lowest buyout (false).
--- The going rate is used whenever known; the lowest buyout can be dragged down by a few bait units.
+-- Returns: price per unit (nil = never priced, 0 = never seen on sale), kind, seconds since seen,
+-- nobodySelling (the newest answer said nobody is selling it; the price is then the last one known)
 function P.Get(itemID)
-    local now, maxAge = time(), ns.cfg.maxAgeDays * 86400
-    local cur = ns.current[itemID]
-    if cur then
-        if cur.none then return 0, 0, "query", now - cur.t, false end
-        if cur.rate then return cur.rate, cur.qty, "query", now - cur.t, true, cur.min, cur.bait end
-        return cur.min, cur.qty, "query", now - cur.t, false, cur.min
-    end
-    local s = ns.Realm().prices[itemID]
-    local savedMin, savedQty, savedT, savedRate
-    if s then savedMin, savedQty, savedT, savedRate = decode(s) end
-    local aPrice, aAge = auctionatorPrice(itemID)
-    local aSeconds = aPrice and aAge * 86400 or nil
-    -- take whichever is fresher
-    if savedT and now - savedT <= maxAge and (not aSeconds or now - savedT <= aSeconds) then
-        local qty = savedQty >= 0 and savedQty or nil
-        if savedRate then return savedRate, qty, "saved", now - savedT, true, savedMin end
-        return savedMin, qty, "saved", now - savedT, false, savedMin
-    end
-    if aPrice and aSeconds <= maxAge then return aPrice, nil, "Auctionator", aSeconds, false, aPrice end
-    return nil
+    pullAuctionator(itemID)
+    local r = read(itemID)
+    if not r then return nil end
+    local now = time()
+    local none = r.noneT and r.noneT >= r.t
+    return r.price, r.kind, now - (none and r.noneT or r.t), none or false
 end
 
--- Pull Auctionator's prices for what is in the bags into this session (shown at once on opening the AH)
-function P.PullAuctionator()
-    if not (ns.cfg.useAuctionator and auctionatorAPI()) then return 0 end
-    local n = 0
-    for _, id in ipairs(ns.Bags.ItemIDs()) do
-        local price, age = auctionatorPrice(id)
-        if price and age == 0 and not ns.current[id] then n = n + 1 end
-    end
-    return n
+-- Seconds since this item was last checked (price or "nobody selling"), nil if never
+function P.CheckedAgo(itemID)
+    local r = read(itemID)
+    if not r then return nil end
+    return time() - math.max(r.t, r.noneT or 0)
+end
+
+-- Items worth recording: what is in the bags, plus everything already in the cache
+function P.Wanted(itemID, bagSet)
+    return (bagSet and bagSet[itemID]) or store()[itemID] ~= nil
 end
 
 function P.Init()
+    local now, prices = time(), store()
+    for id, s in pairs(prices) do
+        local r = decode(s)
+        if not r or now - math.max(r.t, r.noneT or 0) > PRUNE_AFTER then prices[id] = nil
+        else prices[id] = encode(r) end -- converts the 1.1.x format
+    end
     local v1 = ns.cfg.useAuctionator and auctionatorAPI()
     if not v1 or type(v1.RegisterForDBUpdate) ~= "function" then return end
     -- Auctionator updated its prices: redraw (updates within 2 seconds are merged)
@@ -134,23 +150,17 @@ function P.Init()
     end)
 end
 
-function P.SourceLabel(src)
-    if src == "query" then return L["just checked"] end
-    if src == "saved" then return L["saved"] end
-    return src or ""
-end
-
 -- /bw check
 function P.Check()
+    local ids = ns.Bags.ItemIDs()
+    local cached = 0
+    for _, id in ipairs(ids) do if read(id) then cached = cached + 1 end end
+    ns.Print(string.format(L["Saved prices: %d of %d item types in your bags."], cached, #ids))
     if auctionatorAPI() then
-        local ids, n = ns.Bags.ItemIDs(), 0
-        for _, id in ipairs(ids) do if auctionatorPrice(id) then n = n + 1 end end
-        ns.Print(string.format(L["Auctionator: available, has prices for %d of %d item types in your bags."], n, #ids))
+        ns.Print(L["Auctionator: detected; its prices are copied in when newer."])
         if not ns.cfg.useAuctionator then ns.Print(L["(reading Auctionator prices is turned off in settings)"]) end
     else
-        ns.Print(L["Auctionator: not detected. BagWorth uses its own auction house queries."])
+        ns.Print(L["Auctionator: not detected."])
     end
-    local ok = type(C_AuctionHouse.SearchForItemKeys) == "function" and type(C_AuctionHouse.GetBrowseResults) == "function"
-    ns.Print(L["Auction house queries: "] .. (ok and L["available"] or ("|cffff4040" .. L["unavailable"] .. "|r")))
     ns.Print(L["Query speed: "] .. ns.Query.StatsText())
 end

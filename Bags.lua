@@ -14,8 +14,7 @@
 -- No conflict with anyone else's UI:
 --   * each mark is BagWorth's own frame (parent UIParent), placed over the slot, mouse disabled;
 --   * other frames are only read; no hooks on their scripts or functions, no fields or textures added;
---   * the default mark is a small tag in the top-right corner, clear of quality borders, item counts,
---     junk coins and item-level text that Blizzard and bag addons draw; a full colored border is optional.
+--   * the mark tints the whole slot (green = vendor, blue = auction house), frames it and labels it.
 -- Tooltip lines use the game's tooltip post-call hook, which exists for addons to add lines.
 local ADDON, ns = ...
 local L = ns.L
@@ -137,17 +136,20 @@ end
 
 ---------------------------------------------------------------------------
 -- Marks: BagWorth's own frames
+-- The whole slot is tinted (green = vendor, blue = auction house) with a solid frame around it and a
+-- short label, readable at a glance without hovering.
 ---------------------------------------------------------------------------
 local COLORS = {
-    vendor  = { 0.15, 0.95, 0.3 },
-    auction = { 0.25, 0.65, 1.0 },
+    vendor  = { 0.10, 0.90, 0.25 },
+    auction = { 0.20, 0.60, 1.00 },
 }
+local LABEL = { vendor = L["NPC"], auction = L["AH"] }
 local pool, used = {}, 0
 
 local function edge(f, p1, p2, horizontal)
     local t = f:CreateTexture(nil, "OVERLAY")
     t:SetPoint(p1); t:SetPoint(p2)
-    if horizontal then t:SetHeight(2) else t:SetWidth(2) end
+    if horizontal then t:SetHeight(3) else t:SetWidth(3) end
     return t
 end
 
@@ -157,17 +159,15 @@ local function acquire()
     if not f then
         f = CreateFrame("Frame", nil, UIParent)
         f:EnableMouse(false)
+        f.fill = f:CreateTexture(nil, "ARTWORK")
+        f.fill:SetAllPoints(f)
         f.edges = {
             edge(f, "TOPLEFT", "TOPRIGHT", true), edge(f, "BOTTOMLEFT", "BOTTOMRIGHT", true),
             edge(f, "TOPLEFT", "BOTTOMLEFT", false), edge(f, "TOPRIGHT", "BOTTOMRIGHT", false),
         }
-        f.badgeBg = f:CreateTexture(nil, "OVERLAY")
-        f.badgeBg:SetPoint("TOPRIGHT", -1, -1)
-        f.badgeBg:SetSize(18, 11)
-        f.badge = f:CreateFontString(nil, "OVERLAY")
-        local font = _G.NumberFontNormalSmall or _G.GameFontHighlightSmall
-        if font then f.badge:SetFontObject(font) else f.badge:SetFont(STANDARD_TEXT_FONT or "Fonts\\ARKai_T.ttf", 9) end
-        f.badge:SetPoint("CENTER", f.badgeBg, "CENTER", 0, 0)
+        f.label = f:CreateFontString(nil, "OVERLAY")
+        f.label:SetFont(STANDARD_TEXT_FONT or "Fonts\\ARKai_T.ttf", 12, "OUTLINE")
+        f.label:SetPoint("TOP", f, "TOP", 0, -3)
         pool[used] = f
     end
     return f
@@ -185,11 +185,10 @@ function B.Paint()
                 f:SetAllPoints(b.frame)
                 f:SetFrameStrata(b.frame:GetFrameStrata())
                 f:SetFrameLevel(b.frame:GetFrameLevel() + 5)
-                local border = ns.cfg.border
-                for _, e in ipairs(f.edges) do e:SetColorTexture(c[1], c[2], c[3], 0.9); e:SetShown(border) end
-                f.badgeBg:SetColorTexture(0, 0, 0, 0.6)
-                f.badge:SetText(r.advice == "vendor" and L["V"] or L["AH"])
-                f.badge:SetTextColor(c[1], c[2], c[3])
+                f.fill:SetColorTexture(c[1], c[2], c[3], 0.35)
+                for _, e in ipairs(f.edges) do e:SetColorTexture(c[1], c[2], c[3], 1) end
+                f.label:SetText(LABEL[r.advice])
+                f.label:SetTextColor(1, 1, 1)
                 f:Show()
             end
         end
@@ -214,54 +213,41 @@ end
 B.Tick = tick
 
 ---------------------------------------------------------------------------
--- Tooltip lines
+-- Tooltip lines: vendor price, auction price, where to sell. Nothing else.
 ---------------------------------------------------------------------------
-local function bagCount(itemID)
-    local r = ns.Advice.byItem[itemID]
-    return r and r.count or 0
-end
+local GREEN, BLUE, GREY, RED, WHITE = { 0.10, 0.90, 0.25 }, { 0.25, 0.65, 1.0 }, { 0.6, 0.6, 0.6 }, { 1, 0.35, 0.25 }, { 1, 1, 1 }
 
+-- { left, right, color of right }
 function B.TooltipLines(itemID)
-    local lines = {}
-    local count = bagCount(itemID)
     local r = ns.Advice.byItem[itemID] or ns.Advice.ForItem(itemID, 1, false, false, nil)
-    local function add(text, cr, cg, cb) lines[#lines + 1] = { text, cr or 1, cg or 1, cb or 1 } end
-    if r.advice == "vendor" then
-        add(L["BagWorth: sell to a vendor"], 0.15, 0.95, 0.3)
-    elseif r.advice == "auction" then
-        add(L["BagWorth: list on the auction house"], 0.25, 0.65, 1.0)
-    elseif r.advice == "unknown" then
-        add(L["BagWorth: no auction price yet"], 0.8, 0.8, 0.8)
-    end
-    -- vendor line
+    local lines = {}
+    -- (a) vendor
     if r.status == "refuses" then
-        add(L["Vendor: won't buy it"], 1, 0.5, 0.25)
+        lines[1] = { L["Vendor"], L["won't buy"], RED }
     else
-        local each = r.vendorEach or 0
-        local text = string.format(L["Vendor: %s each"], ns.Money(each))
-        if count > 1 then text = text .. string.format(L[" (%d in bags: %s)"], count, ns.Money(each * count)) end
-        if r.status == "likely" then text = text .. L[", not confirmed yet"] end
-        add(text)
+        lines[1] = { L["Vendor"], ns.Money(r.vendorEach or 0), WHITE }
     end
-    -- auction line
+    -- (b) auction house
     if r.bound then
-        add(L["Auction: bound, can't be listed"], 0.7, 0.7, 0.7)
+        lines[2] = { L["Auction"], L["can't be listed"], GREY }
     elseif r.ahEach == nil then
-        add(L["Auction: no price yet (checked when you open the auction house)"], 0.7, 0.7, 0.7)
+        lines[2] = { L["Auction"], L["not checked yet"], GREY }
     elseif r.ahEach == 0 then
-        add(string.format(L["Auction: nobody is selling it (%s)"], ns.Age(r.age)), 0.7, 0.7, 0.7)
-    elseif r.isRate then
-        add(string.format(L["Auction: going rate %s each, you'd get %s after the cut"], ns.Money(r.ahEach), ns.Money(r.ahNet)))
-        if r.lowest and r.lowest < r.ahEach and (r.bait or 0) > 0 then
-            add(string.format(L["(lowest %s, but only %d cheap units; ignored)"], ns.Money(r.lowest), r.bait), 0.7, 0.7, 0.7)
-        end
+        lines[2] = { L["Auction"], L["none on sale"], GREY }
     else
-        local text = string.format(L["Auction: lowest %s each, you'd get %s after the cut"], ns.Money(r.ahEach), ns.Money(r.ahNet))
-        add(text)
-        add(L["(lowest price only; listings are read at the auction house)"], 0.7, 0.7, 0.7)
-        local src = string.format(L["(%s, %s)"], ns.Prices.SourceLabel(r.src), ns.Age(r.age))
-        if count > 1 then src = string.format(L["%d in bags: %s "], count, ns.Money(r.ahNet * count)) .. src end
-        add(src, 0.7, 0.7, 0.7)
+        local text = ns.Money(r.ahEach)
+        if r.age and r.age >= 86400 then text = text .. " (" .. ns.Age(r.age) .. ")" end
+        lines[2] = { L["Auction"], text, WHITE }
+    end
+    -- (c) where to sell
+    if r.advice == "vendor" then
+        lines[3] = { L["Sell to"], L["vendor"], GREEN }
+    elseif r.advice == "auction" then
+        lines[3] = { L["Sell to"], L["auction house"], BLUE }
+    elseif r.advice == "unknown" then
+        lines[3] = { L["Sell to"], L["open the AH to check"], GREY }
+    else
+        lines[3] = { L["Sell to"], "-", GREY }
     end
     return lines
 end
@@ -271,7 +257,9 @@ local function onTooltip(tooltip, itemID)
     -- remember which bag item is under the mouse (to learn vendor refusals)
     local owner = tooltip.GetOwner and tooltip:GetOwner()
     if owner and bagAndSlot(owner) then ns.Vendor.hover = { itemID = itemID, t = GetTime() } end
-    for _, l in ipairs(B.TooltipLines(itemID)) do tooltip:AddLine(l[1], l[2], l[3], l[4]) end
+    for _, l in ipairs(B.TooltipLines(itemID)) do
+        tooltip:AddDoubleLine(l[1], l[2], 1, 0.82, 0, l[3][1], l[3][2], l[3][3])
+    end
 end
 
 local function hookTooltips()
